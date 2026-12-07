@@ -24,7 +24,7 @@ const DEMO_TICKETS = [
     requesterEmail: "hr.onboarding@example.edu",
     steps: [["assign", "marcus.l", 1], ["status", "In Progress", 2],
             ["comment", "Role mapping missing in the identity system; raised with IAM team.", 3],
-            ["status", "On Hold", 3.5]],
+            ["status", "On Hold", 3.5, "Waiting for the IAM team to add the missing role mapping."]],
   },
   {
     hoursAgo: 26, impact: "Medium", urgency: "Medium", category: "Software",
@@ -32,6 +32,8 @@ const DEMO_TICKETS = [
     description: "The macro-enabled workbook crashes Excel on two machines in Finance.",
     requesterEmail: "finance.team@example.edu",
     steps: [["assign", "priya.n", 2], ["status", "In Progress", 4],
+            ["status", "On Hold", 4.5, "Waiting for Finance to send a copy of the workbook."],
+            ["status", "In Progress", 7],
             ["status", "Resolved", 9, "Repaired Office install and disabled a conflicting add-in."]],
   },
   {

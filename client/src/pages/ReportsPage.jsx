@@ -53,7 +53,7 @@ export function ReportsPage() {
 
       <div className="stats">
         <Stat label="Total tickets" value={summary.total} />
-        <Stat label="Open" value={summary.open} />
+        <Stat label="Open" value={summary.open} hint={`${summary.onHold ?? 0} on hold (SLA paused)`} />
         <Stat label="SLA breaches" value={summary.breached} hint="resolved late or overdue" />
         <Stat
           label="SLA compliance"

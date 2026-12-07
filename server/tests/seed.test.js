@@ -13,6 +13,10 @@ describe("demo seed", () => {
     expect(summary.total).toBe(count);
     expect(summary.open).toBeGreaterThan(0);
     expect(summary.byStatus.Closed).toBe(1);
+    // The "new hire login" ticket waits on another team: its clock is paused,
+    // so it is not counted as a breach. The Excel ticket had a 2.5h hold.
+    expect(summary.onHold).toBe(1);
+    expect(summary.slaPausedHours).toBe(2.5);
 
     // Every ticket has a "created" event first in its audit trail.
     const firstEvents = db
