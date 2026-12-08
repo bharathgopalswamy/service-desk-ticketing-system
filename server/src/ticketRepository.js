@@ -1,4 +1,4 @@
-import { calculateDueDates, calculatePriority } from "./domain/sla.js";
+import { calculateDueDates, calculatePriority, formatDuration, resumeSla } from "./domain/sla.js";
 import { canTransition, allowedNextStatuses } from "./domain/workflow.js";
 
 export class TicketError extends Error {
@@ -28,6 +28,8 @@ function toTicket(row) {
     resolvedAt: row.resolved_at,
     responseDueAt: row.response_due_at,
     resolveDueAt: row.resolve_due_at,
+    onHoldSince: row.on_hold_since,
+    slaPausedMs: row.sla_paused_ms,
     allowedNextStatuses: allowedNextStatuses(row.status),
   };
 }
@@ -115,6 +117,11 @@ export function createTicketRepository(db, { now = () => new Date() } = {}) {
     if (nextStatus === "Resolved" && !note) {
       throw new TicketError("A resolution note is required to resolve a ticket.");
     }
+    // Pausing the SLA clock needs a reason, so a hold can't be used just to
+    // stop a ticket breaching. The reason goes into the audit trail.
+    if (nextStatus === "On Hold" && !note) {
+      throw new TicketError("A reason is required to put a ticket on hold (for example, waiting for the requester).");
+    }
 
     const timestamp = now().toISOString();
     // First move into active work counts as the first response.
@@ -125,10 +132,40 @@ export function createTicketRepository(db, { now = () => new Date() } = {}) {
       : nextStatus === "In Progress" ? null   // reopened
       : ticket.resolvedAt;
 
-    db.prepare(`
-      UPDATE tickets SET status = ?, updated_at = ?, first_response_at = ?, resolved_at = ?
-      WHERE id = ?`).run(nextStatus, timestamp, firstResponseAt, resolvedAt, id);
-    addEvent.run(id, "status_change", ticket.status, nextStatus, note ?? null, actor, timestamp);
+    // SLA clock: stops when the ticket goes On Hold, restarts when it leaves.
+    let { resolveDueAt, slaPausedMs } = ticket;
+    let onHoldSince = ticket.onHoldSince;
+    let slaEvent = null;
+    if (nextStatus === "On Hold") {
+      onHoldSince = timestamp;
+      slaEvent = ["sla_paused", null, null, "Resolution SLA clock paused while the ticket is On Hold."];
+    } else if (ticket.status === "On Hold" && ticket.onHoldSince) {
+      const resumed = resumeSla(ticket, timestamp);
+      slaEvent = [
+        "sla_resumed", ticket.resolveDueAt, resumed.resolveDueAt,
+        `Resolution SLA clock restarted after ${formatDuration(resumed.heldMs)} on hold; deadline moved later by the same time.`,
+      ];
+      ({ resolveDueAt, slaPausedMs } = resumed);
+      onHoldSince = null;
+    }
+
+    // One transaction: the ticket row and its audit events change together.
+    db.exec("BEGIN");
+    try {
+      db.prepare(`
+        UPDATE tickets SET status = ?, updated_at = ?, first_response_at = ?, resolved_at = ?,
+          resolve_due_at = ?, on_hold_since = ?, sla_paused_ms = ?
+        WHERE id = ?`).run(
+        nextStatus, timestamp, firstResponseAt, resolvedAt,
+        resolveDueAt, onHoldSince, slaPausedMs, id
+      );
+      addEvent.run(id, "status_change", ticket.status, nextStatus, note ?? null, actor, timestamp);
+      if (slaEvent) addEvent.run(id, slaEvent[0], slaEvent[1], slaEvent[2], slaEvent[3], actor, timestamp);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
     return getById(id);
   }
 

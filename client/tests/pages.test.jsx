@@ -74,7 +74,8 @@ describe("TicketPage", () => {
     mockTicket(ticket({ status: "In Progress", allowedNextStatuses: ["On Hold", "Resolved"] }));
     render(<TicketPage ticketId={1} onBack={() => {}} />);
 
-    expect(await screen.findByRole("button", { name: "Move to On Hold" })).toBeEnabled();
+    // Both need a note first: a resolution, or the reason for the hold.
+    expect(await screen.findByRole("button", { name: "Move to On Hold" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Move to Resolved" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Move to Closed" })).not.toBeInTheDocument();
     expect(screen.getByText("Ticket created")).toBeInTheDocument();
@@ -90,6 +91,46 @@ describe("TicketPage", () => {
     const call = fetchMock.mock.calls.find(([, opts]) => opts?.method === "PATCH");
     expect(call[0]).toBe("/api/tickets/1/status");
     expect(JSON.parse(call[1].body)).toEqual({ status: "Resolved", note: "Reset VPN profile" });
+  });
+});
+
+describe("TicketPage on hold", () => {
+  it("needs a reason to put a ticket on hold and sends it", async () => {
+    fetchMock.mockImplementation((url) =>
+      url.endsWith("/history") ? json([]) : json(ticket({ status: "In Progress", allowedNextStatuses: ["On Hold", "Resolved"] }))
+    );
+    render(<TicketPage ticketId={1} onBack={() => {}} />);
+
+    await userEvent.type(await screen.findByLabelText(/Note/), "Waiting for the user to reboot");
+    await userEvent.click(screen.getByRole("button", { name: "Move to On Hold" }));
+
+    const call = fetchMock.mock.calls.find(([, opts]) => opts?.method === "PATCH");
+    expect(JSON.parse(call[1].body)).toEqual({ status: "On Hold", note: "Waiting for the user to reboot" });
+  });
+
+  it("shows the paused clock, time on hold and SLA events in the audit trail", async () => {
+    const holdStart = new Date(Date.now() - 5 * 3600_000).toISOString();
+    const due = new Date(Date.parse(holdStart) + 3 * 3600_000).toISOString();
+    fetchMock.mockImplementation((url) =>
+      url.endsWith("/history")
+        ? json([
+            { id: 1, type: "sla_paused", actor: "priya.n", createdAt: past, fromValue: null, toValue: null, note: "Resolution SLA clock paused while the ticket is On Hold." },
+            { id: 2, type: "sla_resumed", actor: "priya.n", createdAt: past, fromValue: past, toValue: future, note: null },
+          ])
+        : json(ticket({
+            status: "On Hold", allowedNextStatuses: ["In Progress"],
+            onHoldSince: holdStart, resolveDueAt: due, slaPausedMs: 90 * 60_000,
+          }))
+    );
+    render(<TicketPage ticketId={1} onBack={() => {}} />);
+
+    // Deadline already passed in wall-clock time, but the clock stopped with 3h left.
+    expect(await screen.findByText("Paused · 3h 0m left")).toBeInTheDocument();
+    expect(screen.getByText(/SLA clock paused\)/)).toBeInTheDocument();
+    expect(screen.getByText("1h 30m (added to the deadline)")).toBeInTheDocument();
+    expect(screen.getByText("SLA clock paused")).toBeInTheDocument();
+    expect(screen.getByText(/^SLA clock restarted · resolution now due/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Move to In Progress" })).toBeEnabled();
   });
 });
 

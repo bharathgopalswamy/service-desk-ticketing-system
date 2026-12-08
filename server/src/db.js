@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { holdTimeFromHistory } from "./domain/sla.js";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tickets (
@@ -17,14 +18,16 @@ CREATE TABLE IF NOT EXISTS tickets (
   first_response_at TEXT,
   resolved_at     TEXT,
   response_due_at TEXT    NOT NULL,
-  resolve_due_at  TEXT    NOT NULL
+  resolve_due_at  TEXT    NOT NULL,   -- effective deadline: moves later after each hold
+  on_hold_since   TEXT,               -- start of the current hold (SLA clock paused)
+  sla_paused_ms   INTEGER NOT NULL DEFAULT 0  -- total time of finished holds
 );
 
 -- Audit trail: every change to a ticket is recorded, never edited.
 CREATE TABLE IF NOT EXISTS ticket_events (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   ticket_id  INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
-  type       TEXT    NOT NULL,          -- created | status_change | assigned | comment
+  type       TEXT    NOT NULL,          -- created | status_change | assigned | comment | sla_paused | sla_resumed
   from_value TEXT,
   to_value   TEXT,
   note       TEXT,
@@ -37,10 +40,49 @@ CREATE INDEX IF NOT EXISTS idx_tickets_priority ON tickets(priority);
 CREATE INDEX IF NOT EXISTS idx_events_ticket    ON ticket_events(ticket_id);
 `;
 
+/**
+ * Upgrades a database created before the SLA clock could pause (v0.2).
+ * Adds the two columns, then replays each ticket's audit trail to credit
+ * holds that already happened, so old tickets get the same deadlines they
+ * would have had. Runs once: it does nothing if the columns exist.
+ */
+export function migrate(db) {
+  const columns = db.prepare("PRAGMA table_info(tickets)").all().map((c) => c.name);
+  if (columns.includes("on_hold_since")) return false;
+
+  db.exec("BEGIN");
+  try {
+    db.exec("ALTER TABLE tickets ADD COLUMN on_hold_since TEXT");
+    db.exec("ALTER TABLE tickets ADD COLUMN sla_paused_ms INTEGER NOT NULL DEFAULT 0");
+
+    const held = db.prepare(`
+      SELECT DISTINCT ticket_id AS id FROM ticket_events
+      WHERE type = 'status_change' AND (to_value = 'On Hold' OR from_value = 'On Hold')`).all();
+    const eventsOf = db.prepare(`
+      SELECT type, from_value AS fromValue, to_value AS toValue, created_at AS createdAt
+      FROM ticket_events WHERE ticket_id = ? ORDER BY id`);
+    const update = db.prepare(`
+      UPDATE tickets SET on_hold_since = ?, sla_paused_ms = ?,
+        resolve_due_at = strftime('%Y-%m-%dT%H:%M:%fZ', resolve_due_at, '+' || (? / 1000.0) || ' seconds')
+      WHERE id = ?`);
+
+    for (const { id } of held) {
+      const { pausedMs, onHoldSince } = holdTimeFromHistory(eventsOf.all(id));
+      update.run(onHoldSince, pausedMs, pausedMs, id);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  return true;
+}
+
 /** Opens a database (":memory:" for tests) and makes sure the tables exist. */
 export function openDatabase(filename = ":memory:") {
   const db = new DatabaseSync(filename);
   db.exec("PRAGMA foreign_keys = ON;");
   db.exec(SCHEMA);
+  migrate(db);
   return db;
 }

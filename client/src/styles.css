@@ -47,6 +47,7 @@ table.queue { width: 100%; border-collapse: collapse; background: var(--surface)
 .sla-on-track, .sla-met { color: var(--ok); }
 .sla-at-risk { color: var(--warn); }
 .sla-breached { color: var(--bad); }
+.sla-paused { color: var(--muted); }
 .meta-row { display: flex; gap: .5rem; align-items: center; margin-top: .5rem; }
 .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem; }
 dl { display: grid; grid-template-columns: 140px 1fr; gap: .35rem .75rem; margin: 0; font-size: .9rem; }

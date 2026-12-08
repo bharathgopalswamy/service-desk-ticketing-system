@@ -12,7 +12,10 @@ export function StatusBadge({ status }) {
 export function SlaIndicator({ ticket, now }) {
   const { state, label } = slaStatus(ticket, now);
   return (
-    <span className={`sla sla-${state}`} title="Resolution SLA">
+    <span
+      className={`sla sla-${state}`}
+      title={state === "paused" ? "Resolution SLA clock paused while On Hold" : "Resolution SLA"}
+    >
       {label}
     </span>
   );

@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { PriorityBadge, SlaIndicator, StatusBadge } from "../components/Badges.jsx";
-import { formatDateTime } from "../sla.js";
+import { formatDateTime, formatDuration } from "../sla.js";
 import { useNow } from "../useNow.js";
+
+// Statuses that need a note: the resolution, or the reason for a hold.
+const NOTE_REQUIRED = ["Resolved", "On Hold"];
 
 function describeEvent(e) {
   switch (e.type) {
@@ -10,6 +13,8 @@ function describeEvent(e) {
     case "assigned": return `Assigned to ${e.toValue}${e.fromValue ? ` (was ${e.fromValue})` : ""}`;
     case "status_change": return `Status: ${e.fromValue} → ${e.toValue}`;
     case "comment": return "Work note";
+    case "sla_paused": return "SLA clock paused";
+    case "sla_resumed": return `SLA clock restarted · resolution now due ${formatDateTime(e.toValue)}`;
     default: return e.type;
   }
 }
@@ -84,6 +89,12 @@ export function TicketPage({ ticketId, onBack }) {
             <dt>Created</dt><dd>{formatDateTime(ticket.createdAt)}</dd>
             <dt>Response due</dt><dd>{formatDateTime(ticket.responseDueAt)}</dd>
             <dt>Resolution due</dt><dd>{formatDateTime(ticket.resolveDueAt)}</dd>
+            {ticket.onHoldSince && (
+              <><dt>On hold since</dt><dd>{formatDateTime(ticket.onHoldSince)} (SLA clock paused)</dd></>
+            )}
+            {ticket.slaPausedMs > 0 && (
+              <><dt>Time on hold</dt><dd>{formatDuration(ticket.slaPausedMs)} (added to the deadline)</dd></>
+            )}
             <dt>Resolved</dt><dd>{formatDateTime(ticket.resolvedAt)}</dd>
           </dl>
         </div>
@@ -109,13 +120,13 @@ export function TicketPage({ ticketId, onBack }) {
             </form>
           )}
 
-          <label htmlFor="note">Note (required to resolve)</label>
+          <label htmlFor="note">Note (required to resolve or to put on hold)</label>
           <textarea
             id="note"
             rows={3}
             value={note}
             onChange={(e) => setNote(e.target.value)}
-            placeholder="Work note or resolution details"
+            placeholder="Work note, hold reason or resolution details"
           />
 
           <div className="button-row">
@@ -132,7 +143,8 @@ export function TicketPage({ ticketId, onBack }) {
                 key={status}
                 type="button"
                 className="primary"
-                disabled={busy || (status === "Resolved" && !note.trim())}
+                disabled={busy || (NOTE_REQUIRED.includes(status) && !note.trim())}
+                title={status === "On Hold" ? "Pauses the resolution SLA clock" : undefined}
                 onClick={() => run(() => api.changeStatus(ticket.id, status, note.trim() || undefined))}
               >
                 Move to {status}

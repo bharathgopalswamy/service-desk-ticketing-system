@@ -19,11 +19,17 @@ export function createReports(db, { now = () => new Date() } = {}) {
       SELECT
         COUNT(*) AS total,
         SUM(CASE WHEN status NOT IN ('Resolved', 'Closed') THEN 1 ELSE 0 END) AS open,
+        SUM(CASE WHEN on_hold_since IS NOT NULL THEN 1 ELSE 0 END) AS onHold,
         -- Breached = resolved late, or still open past the due time.
+        -- A ticket On Hold is judged at the moment its hold started
+        -- (its SLA clock is stopped), not at the current time.
         SUM(CASE
               WHEN resolved_at IS NOT NULL AND resolved_at > resolve_due_at THEN 1
-              WHEN resolved_at IS NULL AND status <> 'Closed' AND ? > resolve_due_at THEN 1
+              WHEN resolved_at IS NULL AND status <> 'Closed'
+                   AND COALESCE(on_hold_since, ?) > resolve_due_at THEN 1
               ELSE 0 END) AS breached,
+        -- Total time tickets have spent waiting on hold (finished holds).
+        ROUND(SUM(sla_paused_ms) / 3600000.0, 2) AS slaPausedHours,
         -- Average hours from creation to resolution (julianday returns days).
         ROUND(AVG(CASE WHEN resolved_at IS NOT NULL
                        THEN (julianday(resolved_at) - julianday(created_at)) * 24 END), 2)
@@ -38,8 +44,10 @@ export function createReports(db, { now = () => new Date() } = {}) {
     return {
       total: totals.total,
       open: totals.open ?? 0,
+      onHold: totals.onHold ?? 0,
       breached: totals.breached ?? 0,
       avgResolutionHours: totals.avgResolutionHours,
+      slaPausedHours: totals.slaPausedHours ?? 0,
       slaCompliancePercent: resolved.resolved
         ? Math.round((resolved.onTime / resolved.resolved) * 1000) / 10
         : null,
