@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
-import { api } from "../api.js";
+import { api, isStaff } from "../api.js";
 import { PriorityBadge, SlaIndicator, StatusBadge } from "../components/Badges.jsx";
 import { useNow } from "../useNow.js";
 
 const STATUS_FILTERS = ["", "New", "Assigned", "In Progress", "On Hold", "Resolved", "Closed"];
 const PRIORITY_FILTERS = ["", "P1", "P2", "P3", "P4"];
 
-export function QueuePage({ onOpenTicket }) {
+export function QueuePage({ user, onOpenTicket }) {
+  const staff = isStaff(user);
   const [tickets, setTickets] = useState([]);
-  const [filters, setFilters] = useState({ status: "", priority: "" });
+  const [filters, setFilters] = useState({ status: "", priority: "", assignee: "" });
   const [openOnly, setOpenOnly] = useState(true);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -39,8 +40,10 @@ export function QueuePage({ onOpenTicket }) {
   return (
     <section>
       <header className="page-header">
-        <h1>Ticket queue</h1>
-        <p className="muted">Sorted by priority, then oldest first.</p>
+        <h1>{staff ? "Ticket queue" : "My tickets"}</h1>
+        <p className="muted">
+          {staff ? "Sorted by priority, then oldest first." : "Tickets you have raised. The service desk will update them here."}
+        </p>
       </header>
 
       <div className="filters" role="group" aria-label="Filters">
@@ -75,6 +78,16 @@ export function QueuePage({ onOpenTicket }) {
           />
           Open tickets only
         </label>
+        {staff && (
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={filters.assignee === user.username}
+              onChange={(e) => setFilters({ ...filters, assignee: e.target.checked ? user.username : "" })}
+            />
+            Assigned to me
+          </label>
+        )}
       </div>
 
       {error && <p role="alert" className="error">{error}</p>}
@@ -85,36 +98,38 @@ export function QueuePage({ onOpenTicket }) {
       )}
 
       {visible.length > 0 && (
-        <table className="queue">
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Priority</th>
-              <th>Title</th>
-              <th>Category</th>
-              <th>Status</th>
-              <th>Assignee</th>
-              <th>Resolution SLA</th>
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map((t) => (
-              <tr key={t.id}>
-                <td>{t.id}</td>
-                <td><PriorityBadge priority={t.priority} /></td>
-                <td>
-                  <button type="button" className="link" onClick={() => onOpenTicket(t.id)}>
-                    {t.title}
-                  </button>
-                </td>
-                <td>{t.category}</td>
-                <td><StatusBadge status={t.status} /></td>
-                <td>{t.assignee || <span className="muted">Unassigned</span>}</td>
-                <td><SlaIndicator ticket={t} now={now} /></td>
+        <div className="table-scroll">
+          <table className="queue">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Priority</th>
+                <th>Title</th>
+                <th className="col-category">Category</th>
+                <th>Status</th>
+                <th>Assignee</th>
+                <th>Resolution SLA</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {visible.map((t) => (
+                <tr key={t.id}>
+                  <td>{t.id}</td>
+                  <td><PriorityBadge priority={t.priority} /></td>
+                  <td className="col-title">
+                    <button type="button" className="link" onClick={() => onOpenTicket(t.id)}>
+                      {t.title}
+                    </button>
+                  </td>
+                  <td className="col-category">{t.category}</td>
+                  <td><StatusBadge status={t.status} /></td>
+                  <td>{t.assignee || <span className="muted">Unassigned</span>}</td>
+                  <td><SlaIndicator ticket={t} now={now} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </section>
   );

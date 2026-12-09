@@ -5,3 +5,5 @@ node_modules
 !.env.example
 coverage
 client/dist
+test-results/
+playwright-report/

@@ -1,31 +1,41 @@
-// Thin wrapper around the REST API. The acting agent is sent in the
-// X-Agent header so every change lands in the audit trail.
-export const CURRENT_AGENT = "demo.agent";
+// Thin wrapper around the REST API. Who is acting comes from the session
+// cookie the server set at sign-in (HttpOnly, so this code never sees it).
+
+let onSignedOut = () => {};
+
+/** Called when the server says the session has ended (expired or signed out elsewhere). */
+export function setSignedOutHandler(handler) {
+  onSignedOut = handler;
+}
 
 async function request(path, options = {}) {
   const response = await fetch(`/api${path}`, {
+    credentials: "same-origin",
     ...options,
-    headers: {
-      "Content-Type": "application/json",
-      "X-Agent": CURRENT_AGENT,
-      ...options.headers,
-    },
+    headers: { "Content-Type": "application/json", ...options.headers },
   });
 
   let body = null;
   try {
     body = await response.json();
   } catch {
-    // Non-JSON response (e.g. network error page).
+    // No body (204) or a non-JSON response (e.g. network error page).
   }
 
   if (!response.ok) {
+    if (response.status === 401 && !path.startsWith("/auth/")) onSignedOut();
     throw new Error(body?.message || `Request failed (${response.status})`);
   }
   return body;
 }
 
 export const api = {
+  me: () => request("/auth/me"),
+  demoAccounts: () => request("/auth/demo"),
+  login: (username, password) =>
+    request("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
+  logout: () => request("/auth/logout", { method: "POST" }),
+  agents: () => request("/agents"),
   meta: () => request("/meta"),
   listTickets: (filters = {}) => {
     const params = new URLSearchParams(
@@ -45,3 +55,6 @@ export const api = {
     request(`/tickets/${id}/comments`, { method: "POST", body: JSON.stringify({ note }) }),
   summary: () => request("/reports/summary"),
 };
+
+export const ROLE_LABELS = { requester: "Requester", agent: "Agent", lead: "Team lead" };
+export const isStaff = (user) => user?.role === "agent" || user?.role === "lead";

@@ -35,7 +35,28 @@ CREATE TABLE IF NOT EXISTS ticket_events (
   created_at TEXT    NOT NULL
 );
 
+-- Accounts. Passwords are stored only as scrypt hashes.
+CREATE TABLE IF NOT EXISTS users (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  username      TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+  display_name  TEXT    NOT NULL,
+  email         TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+  role          TEXT    NOT NULL CHECK (role IN ('requester', 'agent', 'lead')),
+  password_hash TEXT    NOT NULL,
+  active        INTEGER NOT NULL DEFAULT 1,
+  created_at    TEXT    NOT NULL
+);
+
+-- Signed-in sessions. Only a SHA-256 hash of the cookie token is stored.
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT    NOT NULL,
+  expires_at TEXT    NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_tickets_status   ON tickets(status);
+CREATE INDEX IF NOT EXISTS idx_tickets_requester ON tickets(requester_email COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS idx_tickets_priority ON tickets(priority);
 CREATE INDEX IF NOT EXISTS idx_events_ticket    ON ticket_events(ticket_id);
 `;

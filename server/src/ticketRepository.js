@@ -53,7 +53,7 @@ export function createTicketRepository(db, { now = () => new Date() } = {}) {
     return ticket;
   }
 
-  function create(input) {
+  function create(input, actor = input.requesterEmail) {
     const createdAt = now().toISOString();
     const priority = calculatePriority(input.impact, input.urgency);
     const { responseDueAt, resolveDueAt } = calculateDueDates(priority, createdAt);
@@ -69,16 +69,18 @@ export function createTicketRepository(db, { now = () => new Date() } = {}) {
       );
 
     const id = Number(result.lastInsertRowid);
-    addEvent.run(id, "created", null, "New", null, input.requesterEmail, createdAt);
+    addEvent.run(id, "created", null, "New", null, actor, createdAt);
     return getById(id);
   }
 
-  function list({ status, priority, assignee } = {}) {
+  function list({ status, priority, assignee, requesterEmail } = {}) {
     const conditions = [];
     const params = [];
     if (status) { conditions.push("status = ?"); params.push(status); }
     if (priority) { conditions.push("priority = ?"); params.push(priority); }
     if (assignee) { conditions.push("assignee = ?"); params.push(assignee); }
+    // Requesters only ever see their own tickets.
+    if (requesterEmail) { conditions.push("requester_email = ? COLLATE NOCASE"); params.push(requesterEmail); }
 
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     // Highest priority first, then oldest first (first in, first out).

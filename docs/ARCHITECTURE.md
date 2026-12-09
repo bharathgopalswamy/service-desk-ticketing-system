@@ -7,17 +7,21 @@ A single Node.js service exposes a REST API and serves a React single-page dashb
 ```mermaid
 flowchart LR
   subgraph Browser
-    UI[React dashboard<br/>Queue · Ticket · New · Reports]
+    UI[React dashboard<br/>Sign-in · Queue · Ticket · New · Reports]
   end
   subgraph Node["Node.js service (Express 5)"]
-    R[Routes + Zod validation<br/>app.js]
+    S[Session lookup + CSRF check<br/>app.js · auth.js]
+    R[Routes + Zod validation<br/>permission checks<br/>app.js]
     TR[Ticket repository<br/>ticketRepository.js]
     RP[Reports<br/>reports.js]
-    D[Domain rules<br/>sla.js · workflow.js]
+    D[Domain rules<br/>sla.js · workflow.js · permissions.js]
   end
-  DB[(SQLite<br/>tickets · ticket_events)]
+  DB[(SQLite<br/>tickets · ticket_events<br/>users · sessions)]
 
-  UI -- "fetch /api/*  (X-Agent header)" --> R
+  UI -- "fetch /api/*  (HttpOnly session cookie)" --> S
+  S --> R
+  S --> DB
+  R --> D
   R --> TR
   R --> RP
   TR --> D
@@ -31,16 +35,34 @@ In development, Vite serves the dashboard on port 5173 and proxies `/api` to the
 
 | Layer | Files | Responsibility |
 |---|---|---|
-| Domain | `server/src/domain/sla.js`, `workflow.js` | Priority matrix, SLA targets, breach logic, allowed status transitions. Pure functions. |
+| Domain | `server/src/domain/sla.js`, `workflow.js`, `permissions.js` | Priority matrix, SLA targets, breach logic, allowed status transitions, who may do what. Pure functions. |
+| Auth | `server/src/auth.js` | Password hashing (scrypt), users, sessions, sign-in throttle, cookie parsing. |
 | Data access | `server/src/ticketRepository.js`, `reports.js`, `db.js` | All SQL. Parameterised queries only. Writes an audit event for every change. |
-| HTTP | `server/src/app.js` | Routes, Zod validation, error handling (`TicketError` → status code, everything else → generic 500). |
-| UI | `client/src/` | Pages for queue, ticket detail, new ticket and reports. `api.js` wraps fetch; `sla.js` computes countdown state. |
+| HTTP | `server/src/app.js` | Session lookup, CSRF check, routes, Zod validation, permission checks, error handling (`TicketError` / `AuthError` → status code, everything else → generic 500). |
+| UI | `client/src/` | Sign-in page and pages for queue, ticket detail, new ticket and reports. `api.js` wraps fetch and reports an ended session; `sla.js` computes countdown state. The pages show actions from each ticket's `permissions`. |
 
 ## Data model
 
 ```mermaid
 erDiagram
   tickets ||--o{ ticket_events : "has"
+  users ||--o{ sessions : "signed in as"
+  users {
+    int id PK
+    text username "unique, case-insensitive"
+    text display_name
+    text email "unique; links a requester to their tickets"
+    text role "requester | agent | lead"
+    text password_hash "scrypt$N$salt$hash"
+    int active "0 = can't sign in, sessions stop working"
+    text created_at
+  }
+  sessions {
+    text token_hash PK "SHA-256 of the cookie token"
+    int user_id FK
+    text created_at
+    text expires_at "8 hours after sign-in"
+  }
   tickets {
     int id PK
     text title
@@ -73,15 +95,46 @@ erDiagram
   }
 ```
 
-Indexes: `tickets(status)`, `tickets(priority)`, `ticket_events(ticket_id)`.
+Indexes: `tickets(status)`, `tickets(priority)`, `tickets(requester_email COLLATE NOCASE)`, `ticket_events(ticket_id)`.
+
+`tickets.assignee` and `ticket_events.actor` hold usernames. A requester is linked to their tickets by email, because tickets can also be raised by staff for someone without an account (a phone call, a shared mailbox).
 
 ## Request flow: resolving a ticket
 
 1. The dashboard shows only the buttons in `ticket.allowedNextStatuses` (from `workflow.js`).
-2. `PATCH /api/tickets/:id/status` with `{ status: "Resolved", note }` and an `X-Agent` header.
-3. Zod validates the body. The repository checks the transition is allowed (otherwise `409`) and that a note exists (otherwise `400`).
-4. The ticket row is updated (`resolved_at`, `updated_at`) and a `status_change` event is appended with the actor and note.
-5. The dashboard reloads the ticket and its audit trail.
+2. `PATCH /api/tickets/:id/status` with `{ status: "Resolved", note }`; the browser sends the session cookie.
+3. The session is looked up (401 if missing or expired). The ticket must be visible to the user (404 otherwise) and the user must be the assigned agent or a lead (403 with the reason otherwise).
+4. Zod validates the body. The repository checks the transition is allowed (otherwise `409`) and that a note exists (otherwise `400`).
+5. The ticket row is updated (`resolved_at`, `updated_at`) and a `status_change` event is appended with the signed-in username and the note.
+6. The dashboard reloads the ticket and its audit trail.
+
+## Authentication and roles
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant A as app.js
+  participant U as auth.js
+  participant DB as SQLite
+  B->>A: POST /api/auth/login {username, password}
+  A->>U: throttle.check(username) (429 after 5 failures in 15 min)
+  U->>DB: SELECT user WHERE username = ? AND active = 1
+  U->>U: scrypt(password, salt) vs stored hash, constant-time compare<br/>(unknown user → compare against a decoy hash, same timing)
+  U->>DB: INSERT session (SHA-256 of a random 32-byte token, expires +8 h)
+  A-->>B: Set-Cookie sd_session=token; HttpOnly; SameSite=Lax; Max-Age=28800 (+ Secure over HTTPS)
+  B->>A: GET /api/tickets (cookie)
+  A->>U: userForToken → user or null (expired / deactivated → null)
+  A->>A: requester → filter to their email; staff → all
+  A-->>B: tickets, each with permissions {assign, changeStatus, comment}
+```
+
+- **One place for the rules.** `domain/permissions.js` holds every "who may do what" rule as a pure function. The routes call it before changing anything, and the same functions produce the `permissions` object sent with each ticket, so the dashboard never shows a button the server would refuse.
+- **Requesters** see only tickets whose `requester_email` is theirs (case-insensitive). Someone else's ticket answers **404**, not 403, so ticket ids can't be probed. A requester's new ticket always uses their own email, whatever the request body says.
+- **Agents** see the whole queue, can take an unassigned ticket (assign to themselves only) and change the status of tickets assigned to them. **Leads** can assign anyone, reassign, and change any ticket. Both can see reports. Assignees must be active agent or lead accounts.
+- **Sessions, not tokens in JavaScript.** The cookie is `HttpOnly` (scripts can't read it), `SameSite=Lax` (not sent with cross-site POST/PATCH), and `Secure` when the request came over HTTPS (directly or via `X-Forwarded-Proto` from a proxy like Render's). As a second CSRF check, a request that changes something with an `Origin` header from another site is refused (403).
+- **What's stored.** Passwords only as salted scrypt hashes (`scrypt$N$salt$hash`, so the cost can be raised later). Sessions only as a SHA-256 hash of the token, so a copy of the database can't be used to sign in. Expired sessions are removed at the next sign-in and when used.
+- **Signing out** deletes the session row, so the old cookie stops working immediately; deactivating a user (`active = 0`) does the same for all their sessions.
+- **Demo mode.** With `SEED_DEMO=true`, 5 fictional accounts are created on first start (tickets and accounts are checked separately, so an existing database also gets the accounts) and `/api/auth/demo` lists them for the sign-in page. Without demo data, the first account is created with `npm run create-user`.
 
 ## SLA clock and On Hold
 
@@ -122,13 +175,20 @@ sequenceDiagram
 | SQLite via built-in `node:sqlite` | Zero setup for reviewers; real SQL for reporting | Single-writer; PostgreSQL is the next step for multi-user deployments |
 | Injected clock (`now()`) | Tests can simulate hours passing in milliseconds | Slightly more plumbing in the repository |
 | No chart library | The report only needs bar charts of counts; keeps the bundle small | Richer analytics would justify a library or Power BI export |
-| `X-Agent` header instead of auth | Keeps v0.2 focused on the workflow | Authentication and roles are the v0.3 milestone |
+| Server-side sessions in an HttpOnly cookie (not a JWT in local storage) | Sign-out and deactivation take effect immediately; scripts can't read the token | One database lookup per request (cheap with the primary key); a shared session store would be needed for several servers |
+| scrypt from `node:crypto`, no auth library | No extra dependencies; memory-hard hashing; easy to explain | No password reset or MFA yet; a real deployment would use the organisation's single sign-on (SAML/OIDC) |
+| Permissions as pure functions sent with each ticket | One source of truth for the API and the UI; every rule unit-tested | The UI still needs a page reload to see permission changes made by someone else |
+| 404 for other people's tickets | Doesn't reveal which ticket ids exist | Slightly less obvious to debug than a 403 |
+| In-memory sign-in throttle per username | Slows password guessing with no extra infrastructure | Resets on restart and isn't shared between processes; per-IP limits would be the next step |
 
 ## Testing strategy
 
 - **Domain tests** — every priority combination, SLA due-date maths, breach edge cases, allowed/blocked transitions.
 - **SLA pause tests** — clock frozen on hold, deadline moved by the exact hold time, several holds add up, breach before a hold stays a breach, hold reason required, report counts, and upgrading a v0.2 database (`server/tests/slaPause.test.js`).
 - **API tests (Supertest)** — full ticket lifecycle against an in-memory database with a controllable clock, validation errors, 404/409 paths, report numbers.
+- **Auth tests** — hashing and salts, cookie flags (HttpOnly, SameSite, Secure behind HTTPS), same answer for wrong user and wrong password, token stored only as a hash, lock-out after 5 failures and release after 15 minutes, sign-out, 8-hour expiry, deactivated users, cross-site requests blocked, every protected endpoint answers 401 without a sign-in (`server/tests/auth.test.js`).
+- **Role tests** — the permission rules as pure functions, then through the API: requesters limited to their own tickets (404 for others), agents only self-assign and only work their own tickets, leads reassign, assignees must be active staff (`server/tests/roles.test.js`). The older API and SLA tests sign in as a lead or agent through a shared helper (`server/tests/helpers.js`).
 - **Seed test** — demo data follows the same workflow rules as real use.
-- **Component tests (React Testing Library)** — queue rendering and filtering, only-allowed actions on the ticket page, resolution note requirement, live priority preview on the create form. `fetch` is mocked.
-- **CI** — lint, tests and build on every push/PR, then a Docker build and container smoke test.
+- **Component tests (React Testing Library)** — queue rendering and filtering, only-allowed actions on the ticket page, resolution note requirement, live priority preview on the create form; sign-in (demo button, wrong password, session ended), navigation per role, and the ticket page for a requester, an agent on someone else's ticket, an agent taking a ticket and a lead assigning from the staff list. `fetch` is mocked.
+- **Browser tests (Playwright)** — the real server with demo data in Chromium: each role's main journey, the API refusing what the UI hides, and no horizontal scrolling at 390 px. Any console error fails a test (`e2e/`).
+- **CI** — lint, tests and build on every push/PR; the browser tests; then a Docker build and a container smoke test that signs in with a demo account.

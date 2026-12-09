@@ -1,5 +1,17 @@
 import { openDatabase } from "./db.js";
 import { createTicketRepository } from "./ticketRepository.js";
+import { createAuth } from "./auth.js";
+
+/** Shared password for the fictional demo accounts (shown on the sign-in page in demo mode). */
+export const DEMO_PASSWORD = "demo1234";
+
+export const DEMO_USERS = [
+  { username: "taylor.reid", displayName: "Taylor Reid", email: "taylor.reid@example.edu", role: "requester" },
+  { username: "priya.n", displayName: "Priya Nair", email: "priya.n@example.edu", role: "agent" },
+  { username: "marcus.l", displayName: "Marcus Lee", email: "marcus.l@example.edu", role: "agent" },
+  { username: "jordan.k", displayName: "Jordan Kim", email: "jordan.k@example.edu", role: "agent" },
+  { username: "team.lead", displayName: "Sam Okafor", email: "team.lead@example.edu", role: "lead" },
+];
 
 /**
  * Loads realistic demo tickets so the dashboard and reports have
@@ -14,7 +26,7 @@ const DEMO_TICKETS = [
     hoursAgo: 3, impact: "High", urgency: "High", category: "Network",
     title: "Wi-Fi down across the Registrar's Office",
     description: "No staff on the second floor can connect to the wireless network since 9 a.m.",
-    requesterEmail: "registrar.office@example.edu",
+    requesterEmail: "taylor.reid@example.edu",
     steps: [["assign", "priya.n", 0.1], ["status", "In Progress", 0.3]],
   },
   {
@@ -48,7 +60,7 @@ const DEMO_TICKETS = [
     hoursAgo: 14, impact: "High", urgency: "Medium", category: "Email",
     title: "Shared admissions mailbox not receiving external email",
     description: "Applicants report bounce-backs when emailing the admissions address.",
-    requesterEmail: "admissions@example.edu",
+    requesterEmail: "taylor.reid@example.edu",
     steps: [["assign", "marcus.l", 0.5], ["status", "In Progress", 1],
             ["status", "Resolved", 10, "Mail-flow rule was blocking external senders; rule corrected."]],
   },
@@ -70,10 +82,17 @@ const DEMO_TICKETS = [
     hoursAgo: 8, impact: "Medium", urgency: "Low", category: "Access",
     title: "Shared drive permission for new project folder",
     description: "Team needs read/write access to the Strategic Planning folder.",
-    requesterEmail: "planning@example.edu",
+    requesterEmail: "taylor.reid@example.edu",
     steps: [["assign", "priya.n", 1]],
   },
 ];
+
+/** Creates the demo accounts (async: passwords are hashed). Returns how many. */
+export async function seedUsers(db, { cost } = {}) {
+  const auth = createAuth(db);
+  for (const user of DEMO_USERS) await auth.createUser({ ...user, password: DEMO_PASSWORD }, { cost });
+  return DEMO_USERS.length;
+}
 
 export function seed(db, { now = new Date() } = {}) {
   let clock = now;
@@ -82,7 +101,9 @@ export function seed(db, { now = new Date() } = {}) {
   for (const t of DEMO_TICKETS) {
     const createdAt = new Date(now.getTime() - t.hoursAgo * 3600_000);
     clock = createdAt;
-    const ticket = repo.create(t);
+    // The requester raised it (Taylor has a demo account; the others are shared mailboxes).
+    const requester = DEMO_USERS.find((u) => u.email === t.requesterEmail);
+    const ticket = repo.create(t, requester?.username ?? t.requesterEmail);
 
     let assignee = null;
     for (const [kind, value, afterHours, note] of t.steps) {
@@ -103,6 +124,6 @@ export function seed(db, { now = new Date() } = {}) {
 // Run directly: `npm run seed`
 if (import.meta.url === `file://${process.argv[1]}`) {
   const db = openDatabase(process.env.DATABASE_FILE || "service-desk.db");
-  db.exec("DELETE FROM ticket_events; DELETE FROM tickets;");
-  console.log(`Seeded ${seed(db)} demo tickets.`);
+  db.exec("DELETE FROM ticket_events; DELETE FROM tickets; DELETE FROM sessions; DELETE FROM users;");
+  console.log(`Seeded ${seed(db)} demo tickets and ${await seedUsers(db)} demo accounts (password ${DEMO_PASSWORD}).`);
 }

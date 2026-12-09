@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api } from "../api.js";
+import { api, isStaff } from "../api.js";
 
 const CATEGORIES = ["Hardware", "Software", "Network", "Access", "Email", "Other"];
 const LEVELS = ["High", "Medium", "Low"];
@@ -20,7 +20,8 @@ const EMPTY = {
   urgency: "Medium",
 };
 
-export function NewTicketPage({ onCreated }) {
+export function NewTicketPage({ user, onCreated }) {
+  const staff = isStaff(user);
   const [form, setForm] = useState(EMPTY);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -32,7 +33,9 @@ export function NewTicketPage({ onCreated }) {
     setBusy(true);
     setError("");
     try {
-      const ticket = await api.createTicket(form);
+      // A requester's tickets are always in their own name (the server enforces this too).
+      const data = staff ? form : { ...form, requesterEmail: undefined };
+      const ticket = await api.createTicket(data);
       onCreated(ticket.id);
     } catch (err) {
       setError(err.message);
@@ -65,14 +68,21 @@ export function NewTicketPage({ onCreated }) {
           minLength={10}
         />
 
-        <label htmlFor="requesterEmail">Requester email</label>
-        <input
-          id="requesterEmail"
-          type="email"
-          value={form.requesterEmail}
-          onChange={update("requesterEmail")}
-          required
-        />
+        {staff ? (
+          <>
+            <label htmlFor="requesterEmail">Requester email</label>
+            <input
+              id="requesterEmail"
+              type="email"
+              value={form.requesterEmail}
+              onChange={update("requesterEmail")}
+              placeholder="Who is this ticket for?"
+              required
+            />
+          </>
+        ) : (
+          <p className="muted small">Requester: you ({user?.email})</p>
+        )}
 
         <div className="form-row">
           <div>
