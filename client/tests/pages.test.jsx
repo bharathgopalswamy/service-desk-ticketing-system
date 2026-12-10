@@ -5,6 +5,7 @@ import { QueuePage } from "../src/pages/QueuePage.jsx";
 import { TicketPage } from "../src/pages/TicketPage.jsx";
 import { NewTicketPage } from "../src/pages/NewTicketPage.jsx";
 
+const lead = { username: "team.lead", displayName: "Sam Okafor", email: "lead@example.edu", role: "lead" };
 const future = new Date(Date.now() + 6 * 3600_000).toISOString();
 const past = new Date(Date.now() - 2 * 3600_000).toISOString();
 
@@ -14,7 +15,7 @@ function ticket(overrides = {}) {
     category: "Network", requesterEmail: "a@example.com", impact: "Medium", urgency: "High",
     priority: "P2", status: "New", assignee: null, createdAt: past, updatedAt: past,
     firstResponseAt: null, resolvedAt: null, responseDueAt: future, resolveDueAt: future,
-    allowedNextStatuses: ["Assigned"], ...overrides,
+    allowedNextStatuses: ["Assigned"], permissions: { assign: "any", changeStatus: true, comment: true }, ...overrides,
   };
 }
 
@@ -35,7 +36,7 @@ describe("QueuePage", () => {
       ticket(),
       ticket({ id: 2, title: "Old resolved ticket", status: "Resolved", resolvedAt: past }),
     ]));
-    render(<QueuePage onOpenTicket={() => {}} />);
+    render(<QueuePage user={lead} onOpenTicket={() => {}} />);
 
     const row = (await screen.findByText("VPN not connecting")).closest("tr");
     expect(within(row).getByText("P2")).toBeInTheDocument();
@@ -47,7 +48,7 @@ describe("QueuePage", () => {
 
   it("sends the selected filter to the API", async () => {
     fetchMock.mockReturnValue(json([]));
-    render(<QueuePage onOpenTicket={() => {}} />);
+    render(<QueuePage user={lead} onOpenTicket={() => {}} />);
     await screen.findByText(/No tickets match/);
 
     await userEvent.selectOptions(screen.getByLabelText("Priority"), "P1");
@@ -56,7 +57,7 @@ describe("QueuePage", () => {
 
   it("shows API errors", async () => {
     fetchMock.mockReturnValue(json({ message: "Database unavailable" }, 500));
-    render(<QueuePage onOpenTicket={() => {}} />);
+    render(<QueuePage user={lead} onOpenTicket={() => {}} />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Database unavailable");
   });
 });
@@ -64,7 +65,7 @@ describe("QueuePage", () => {
 describe("TicketPage", () => {
   function mockTicket(t) {
     fetchMock.mockImplementation((url) =>
-      url.endsWith("/history")
+      url === "/api/agents" ? json([]) : url.endsWith("/history")
         ? json([{ id: 1, type: "created", actor: "a@example.com", createdAt: past, fromValue: null, toValue: "New", note: null }])
         : json(t)
     );
@@ -72,7 +73,7 @@ describe("TicketPage", () => {
 
   it("offers only the workflow's allowed next statuses", async () => {
     mockTicket(ticket({ status: "In Progress", allowedNextStatuses: ["On Hold", "Resolved"] }));
-    render(<TicketPage ticketId={1} onBack={() => {}} />);
+    render(<TicketPage ticketId={1} user={lead} onBack={() => {}} />);
 
     // Both need a note first: a resolution, or the reason for the hold.
     expect(await screen.findByRole("button", { name: "Move to On Hold" })).toBeDisabled();
@@ -83,7 +84,7 @@ describe("TicketPage", () => {
 
   it("requires a note before resolving and sends it", async () => {
     mockTicket(ticket({ status: "In Progress", allowedNextStatuses: ["On Hold", "Resolved"] }));
-    render(<TicketPage ticketId={1} onBack={() => {}} />);
+    render(<TicketPage ticketId={1} user={lead} onBack={() => {}} />);
 
     await userEvent.type(await screen.findByLabelText(/Note/), "Reset VPN profile");
     await userEvent.click(screen.getByRole("button", { name: "Move to Resolved" }));
@@ -97,9 +98,9 @@ describe("TicketPage", () => {
 describe("TicketPage on hold", () => {
   it("needs a reason to put a ticket on hold and sends it", async () => {
     fetchMock.mockImplementation((url) =>
-      url.endsWith("/history") ? json([]) : json(ticket({ status: "In Progress", allowedNextStatuses: ["On Hold", "Resolved"] }))
+      url === "/api/agents" ? json([]) : url.endsWith("/history") ? json([]) : json(ticket({ status: "In Progress", allowedNextStatuses: ["On Hold", "Resolved"] }))
     );
-    render(<TicketPage ticketId={1} onBack={() => {}} />);
+    render(<TicketPage ticketId={1} user={lead} onBack={() => {}} />);
 
     await userEvent.type(await screen.findByLabelText(/Note/), "Waiting for the user to reboot");
     await userEvent.click(screen.getByRole("button", { name: "Move to On Hold" }));
@@ -112,7 +113,7 @@ describe("TicketPage on hold", () => {
     const holdStart = new Date(Date.now() - 5 * 3600_000).toISOString();
     const due = new Date(Date.parse(holdStart) + 3 * 3600_000).toISOString();
     fetchMock.mockImplementation((url) =>
-      url.endsWith("/history")
+      url === "/api/agents" ? json([]) : url.endsWith("/history")
         ? json([
             { id: 1, type: "sla_paused", actor: "priya.n", createdAt: past, fromValue: null, toValue: null, note: "Resolution SLA clock paused while the ticket is On Hold." },
             { id: 2, type: "sla_resumed", actor: "priya.n", createdAt: past, fromValue: past, toValue: future, note: null },
@@ -122,7 +123,7 @@ describe("TicketPage on hold", () => {
             onHoldSince: holdStart, resolveDueAt: due, slaPausedMs: 90 * 60_000,
           }))
     );
-    render(<TicketPage ticketId={1} onBack={() => {}} />);
+    render(<TicketPage ticketId={1} user={lead} onBack={() => {}} />);
 
     // Deadline already passed in wall-clock time, but the clock stopped with 3h left.
     expect(await screen.findByText("Paused · 3h 0m left")).toBeInTheDocument();
@@ -138,7 +139,7 @@ describe("NewTicketPage", () => {
   it("previews priority from impact × urgency and submits", async () => {
     fetchMock.mockReturnValue(json({ id: 7 }, 201));
     const onCreated = vi.fn();
-    render(<NewTicketPage onCreated={onCreated} />);
+    render(<NewTicketPage user={lead} onCreated={onCreated} />);
 
     expect(screen.getByTestId("priority-preview")).toHaveTextContent("P3");
     await userEvent.selectOptions(screen.getByLabelText("Impact"), "High");

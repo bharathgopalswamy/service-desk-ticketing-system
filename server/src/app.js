@@ -6,6 +6,10 @@ import { IMPACTS, PRIORITIES, URGENCIES } from "./domain/sla.js";
 import { STATUSES } from "./domain/workflow.js";
 import { createTicketRepository, TicketError } from "./ticketRepository.js";
 import { createReports } from "./reports.js";
+import { AuthError, createAuth, createLoginThrottle, readCookie, SESSION_COOKIE, SESSION_HOURS } from "./auth.js";
+import {
+  assignDenied, canViewReports, canViewTicket, isStaff, statusDenied, ticketPermissions,
+} from "./domain/permissions.js";
 
 export const CATEGORIES = ["Hardware", "Software", "Network", "Access", "Email", "Other"];
 
@@ -13,7 +17,9 @@ const createTicketSchema = z.object({
   title: z.string().trim().min(5).max(120),
   description: z.string().trim().min(10).max(2000),
   category: z.enum(CATEGORIES),
-  requesterEmail: z.email(),
+  // Staff raising a ticket for someone (e.g. a phone call) give the requester's
+  // email; for a requester it is always their own and this field is ignored.
+  requesterEmail: z.email().optional(),
   impact: z.enum(IMPACTS),
   urgency: z.enum(URGENCIES),
 });
@@ -30,6 +36,10 @@ const statusSchema = z.object({
   note: z.string().trim().min(1).max(2000).optional(),
 });
 const commentSchema = z.object({ note: z.string().trim().min(1).max(2000) });
+const loginSchema = z.object({
+  username: z.string().trim().min(1).max(40),
+  password: z.string().min(1).max(200),
+});
 
 function parse(schema, data) {
   const result = schema.safeParse(data);
@@ -46,20 +56,58 @@ function parseId(raw) {
   return id;
 }
 
-/**
- * Until authentication is added, the acting agent is read from the
- * X-Agent header so the audit trail records who did what.
- */
-function actorFrom(request) {
-  return request.get("X-Agent")?.trim() || "unknown-agent";
+function sessionCookie(req, token, maxAgeSeconds) {
+  // Secure when the browser reached us over HTTPS (directly or via a proxy
+  // such as Render's). Trusting X-Forwarded-Proto here can only make the
+  // cookie stricter, never weaker.
+  const https = req.secure || req.get("X-Forwarded-Proto") === "https";
+  return [
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    "Path=/",
+    "HttpOnly",          // not readable from JavaScript, so XSS can't steal it
+    "SameSite=Lax",      // not sent on cross-site POST/PATCH (CSRF)
+    `Max-Age=${maxAgeSeconds}`,
+    ...(https ? ["Secure"] : []),
+  ].join("; ");
 }
 
-export function createApp({ db, now, clientDist } = {}) {
+/**
+ * @param demoAccounts  { password, usernames } when the demo data is loaded,
+ *                      so the sign-in page can list the demo accounts.
+ * @param sessionHours  how long a sign-in lasts (8 h; tests that simulate
+ *                      days of SLA time pass a longer value).
+ */
+export function createApp({ db, now, clientDist, demoAccounts = null, sessionHours = SESSION_HOURS } = {}) {
   const tickets = createTicketRepository(db, { now });
   const reports = createReports(db, { now });
+  const auth = createAuth(db, { now, sessionHours });
+  const throttle = createLoginThrottle({ now });
   const app = express();
 
   app.use(express.json({ limit: "20kb" }));
+
+  // Who is signed in: the session cookie is looked up on every API request.
+  app.use("/api", (req, res, next) => {
+    req.sessionToken = readCookie(req.get("Cookie"), SESSION_COOKIE);
+    req.user = auth.userForToken(req.sessionToken);
+    next();
+  });
+
+  // Extra CSRF check on top of SameSite: a browser request that changes
+  // something must come from this site.
+  app.use("/api", (req, res, next) => {
+    const origin = req.get("Origin");
+    if (["GET", "HEAD", "OPTIONS"].includes(req.method) || !origin) return next();
+    let host = null;
+    try { host = new URL(origin).host; } catch { /* malformed Origin → rejected below */ }
+    if (host !== req.get("Host")) return next(new AuthError("Cross-site request blocked.", 403));
+    next();
+  });
+
+  const requireUser = (req, res, next) =>
+    next(req.user ? undefined : new AuthError("Please sign in.", 401));
+  const requireStaff = (req, res, next) =>
+    next(isStaff(req.user) ? undefined : new AuthError("Only service desk staff can do that.", 403));
 
   app.get("/api/health", (req, res) => res.json({ status: "ok" }));
 
@@ -67,38 +115,109 @@ export function createApp({ db, now, clientDist } = {}) {
     res.json({ categories: CATEGORIES, impacts: IMPACTS, urgencies: URGENCIES, statuses: STATUSES, priorities: PRIORITIES })
   );
 
+  // ---- Authentication -------------------------------------------------------
+
+  app.post("/api/auth/login", async (req, res) => {
+    const { username, password } = parse(loginSchema, req.body);
+    throttle.check(username);
+    const session = await auth.signIn(username, password);
+    if (!session) {
+      throttle.fail(username);
+      // Same message whether the username or the password was wrong.
+      throw new AuthError("Incorrect username or password.", 401);
+    }
+    throttle.succeed(username);
+    res.set("Set-Cookie", sessionCookie(req, session.token, sessionHours * 3600));
+    res.json({ user: session.user, expiresAt: session.expiresAt.toISOString() });
+  });
+
+  app.post("/api/auth/logout", (req, res) => {
+    auth.signOut(req.sessionToken);
+    res.set("Set-Cookie", sessionCookie(req, "", 0));
+    res.status(204).end();
+  });
+
+  // 200 with user: null when signed out, so the dashboard's first check
+  // isn't reported as a failed request.
+  app.get("/api/auth/me", (req, res) => res.json({ user: req.user }));
+
+  app.get("/api/auth/demo", (req, res) => {
+    if (!demoAccounts) return res.json({ accounts: [], password: null });
+    const accounts = demoAccounts.usernames
+      .map((username) => db.prepare("SELECT username, display_name AS displayName, role FROM users WHERE username = ? AND active = 1").get(username))
+      .filter(Boolean)
+      .map((row) => ({ ...row }));
+    res.json({ accounts, password: demoAccounts.password });
+  });
+
+  app.get("/api/agents", requireUser, requireStaff, (req, res) => {
+    res.json(auth.listStaff().map(({ username, displayName, role }) => ({ username, displayName, role })));
+  });
+
+  // ---- Tickets ----------------------------------------------------------------
+
+  app.use("/api/tickets", requireUser);
+
+  const withPermissions = (user, ticket) => ({ ...ticket, permissions: ticketPermissions(user, ticket) });
+
+  /** The ticket if this user may see it. Someone else's ticket is a 404, not a 403, so ids can't be probed. */
+  function visibleTicket(req) {
+    const ticket = tickets.getById(parseId(req.params.id));
+    if (!canViewTicket(req.user, ticket)) throw new TicketError("Ticket not found.", 404);
+    return ticket;
+  }
+
   app.post("/api/tickets", (req, res) => {
-    res.status(201).json(tickets.create(parse(createTicketSchema, req.body)));
+    const input = parse(createTicketSchema, req.body);
+    if (!isStaff(req.user)) input.requesterEmail = req.user.email;
+    if (!input.requesterEmail) throw new TicketError("Invalid request. requesterEmail: Required when staff raise a ticket for someone.", 400);
+    res.status(201).json(withPermissions(req.user, tickets.create(input, req.user.username)));
   });
 
   app.get("/api/tickets", (req, res) => {
-    res.json(tickets.list(parse(listQuerySchema, req.query)));
+    const filters = parse(listQuerySchema, req.query);
+    if (!isStaff(req.user)) filters.requesterEmail = req.user.email;
+    res.json(tickets.list(filters).map((t) => withPermissions(req.user, t)));
   });
 
   app.get("/api/tickets/:id", (req, res) => {
-    res.json(tickets.requireTicket(parseId(req.params.id)));
+    res.json(withPermissions(req.user, visibleTicket(req)));
   });
 
   app.get("/api/tickets/:id/history", (req, res) => {
-    res.json(tickets.history(parseId(req.params.id)));
+    res.json(tickets.history(visibleTicket(req).id));
   });
 
   app.patch("/api/tickets/:id/assignee", (req, res) => {
+    const ticket = visibleTicket(req);
     const { assignee } = parse(assignSchema, req.body);
-    res.json(tickets.assign(parseId(req.params.id), assignee, actorFrom(req)));
+    if (ticket.status === "Closed") throw new TicketError("Closed tickets cannot be reassigned.", 409);
+    const denied = assignDenied(req.user, ticket, assignee);
+    if (denied) throw new AuthError(denied, 403);
+    // Tickets can only go to real, active staff accounts (no typos in the queue).
+    const staff = auth.findActiveStaff(assignee);
+    if (!staff) throw new TicketError(`"${assignee}" is not an active agent or team lead.`, 400);
+    res.json(withPermissions(req.user, tickets.assign(ticket.id, staff.username, req.user.username)));
   });
 
   app.patch("/api/tickets/:id/status", (req, res) => {
+    const ticket = visibleTicket(req);
     const { status, note } = parse(statusSchema, req.body);
-    res.json(tickets.changeStatus(parseId(req.params.id), status, actorFrom(req), note));
+    const denied = statusDenied(req.user, ticket);
+    if (denied) throw new AuthError(denied, 403);
+    res.json(withPermissions(req.user, tickets.changeStatus(ticket.id, status, req.user.username, note)));
   });
 
   app.post("/api/tickets/:id/comments", (req, res) => {
+    const ticket = visibleTicket(req);
     const { note } = parse(commentSchema, req.body);
-    res.status(201).json(tickets.addComment(parseId(req.params.id), note, actorFrom(req)));
+    res.status(201).json(tickets.addComment(ticket.id, note, req.user.username));
   });
 
-  app.get("/api/reports/summary", (req, res) => res.json(reports.summary()));
+  app.get("/api/reports/summary", requireUser, (req, res) => {
+    if (!canViewReports(req.user)) throw new AuthError("Only service desk staff can see reports.", 403);
+    res.json(reports.summary());
+  });
 
   app.use("/api", (req, res) => res.status(404).json({ message: "Not found." }));
 
@@ -113,6 +232,7 @@ export function createApp({ db, now, clientDist } = {}) {
   // eslint-disable-next-line no-unused-vars
   app.use((error, req, res, next) => {
     if (error instanceof TicketError) return res.status(error.status).json({ message: error.message });
+    if (error instanceof AuthError) return res.status(error.status).set(error.headers).json({ message: error.message });
     if (error?.type === "entity.parse.failed") return res.status(400).json({ message: "Malformed JSON." });
     console.error(error);
     return res.status(500).json({ message: "Something went wrong." });

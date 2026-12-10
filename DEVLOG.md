@@ -147,3 +147,56 @@ In v0.2 the resolution clock kept running while a ticket was On Hold, so a ticke
 4. Why do the status update and the audit events need to be in one transaction?
 5. The live demo already had data when this feature was added. How did you add the new columns and work out past holds?
 6. The report's average resolution time still includes hold time. When would you want calendar time and when SLA time?
+
+---
+
+## 2026-12-09 — v0.3 (b): sign-in and roles (requester / agent / team lead) + phone layout
+
+### Why
+Until now anyone who could reach the app could do anything, and the "who" in the audit trail came from an `X-Agent` header the browser could set to any name. An audit trail is only worth something if the actor is real. Service desks also need different views: the person who raised a ticket should see their own tickets and nothing else, an agent works the queue, and a team lead assigns work and looks at the numbers. This was the second v0.3 item. The phone layout fix (the page was 693 px wide on a 390 px phone) went into the same UI pass.
+
+### What changed
+
+| Area | What | Files |
+|---|---|---|
+| Accounts | `users` table (username, display name, email, role, scrypt password hash, active); `npm run create-user` (asks for the password, so it isn't in shell history) | `server/src/db.js`, `server/src/auth.js`, `server/src/createUser.js` |
+| Sessions | `sessions` table storing a SHA-256 hash of a random token; `HttpOnly` + `SameSite=Lax` cookie, `Secure` over HTTPS; 8-hour limit; sign-out deletes the session | `server/src/auth.js`, `server/src/app.js` |
+| Sign-in safety | Same message for unknown user and wrong password (with a decoy hash so timing matches too); 5 failures lock a username for 15 minutes (429 + Retry-After); cross-site `Origin` refused on changes | `server/src/auth.js`, `server/src/app.js` |
+| Rules | `permissions.js`: who can see, reply, assign (any / self / none), change status, see reports. Routes check them; each ticket carries `permissions` for the UI | `server/src/domain/permissions.js`, `server/src/app.js` |
+| API | `/api/auth/login`, `logout`, `me`, `demo`; `/api/agents`; tickets and reports need a sign-in (401), not allowed → 403 with the reason, someone else's ticket → 404; assignees must be active staff; the actor is always the signed-in user | `server/src/app.js`, `server/src/ticketRepository.js` |
+| Demo data | 5 fictional accounts (password `demo1234`) when `SEED_DEMO=true`, also added to an existing database; Taylor Reid (requester) owns 3 demo tickets | `server/src/seed.js`, `server/src/index.js` |
+| Dashboard | Sign-in page with one-click demo accounts; navigation per role ("My tickets" for requesters, no Reports); "Assigned to me" filter; ticket page shows only allowed actions: a staff drop-down for leads, "Assign to me" for agents, an explanation when an agent can't change a colleague's ticket, "Send reply" for requesters; requesters don't type an email on new tickets; an expired session returns to sign-in with a message | `client/src/*` |
+| Phone layout | Sidebar becomes a top bar; queue scrolls inside its own box (Category hidden, titles kept readable); details list stacks; long emails wrap | `client/src/styles.css` |
+| Tests | +44 → 100 (server 76, client 24); 7 Playwright browser tests in a new CI job; the Docker smoke test now signs in | `server/tests/*`, `client/tests/roles.test.jsx`, `e2e/`, `.github/workflows/ci.yml` |
+| Docs | README (roles table, demo accounts, API, 6 new/updated screenshots), ARCHITECTURE (sign-in sequence diagram, rules, data model, 5 decisions), `e2e/README.md` | |
+
+### Key concepts
+
+**Authentication vs authorisation.** Authentication answers "who are you?" (the sign-in). Authorisation answers "what may you do?" (`permissions.js`). Keeping them apart means a new rule never touches the password code.
+
+**Why a session cookie and not a token in local storage.** The session token sits in an `HttpOnly` cookie, so JavaScript on the page (including injected script) can't read it. The server keeps the session in a table, so signing out or deactivating an account works immediately. A JWT can't be taken back before it expires.
+
+**CSRF.** Because the browser sends cookies automatically, another website could try to make the user's browser send a request. `SameSite=Lax` stops the cookie being sent on cross-site POST/PATCH, and the server also refuses a change whose `Origin` is a different site.
+
+**Storing secrets as hashes.** Passwords are stored as salted scrypt hashes; scrypt is deliberately slow and memory-hungry, so guessing is expensive. Session tokens are stored as SHA-256 hashes: they are already long and random, so a fast hash is enough, and a stolen database copy contains nothing usable to sign in.
+
+**Not leaking information.** "Incorrect username or password" for both cases, the same time taken for both (decoy hash), and 404 for a ticket you aren't allowed to see. Each stops someone learning which usernames or ticket ids exist.
+
+**The server decides; the UI follows.** The API checks every rule itself. It also sends `permissions` with each ticket, made by the same functions, so the dashboard shows exactly the actions that will work. The browser tests check both halves: the requester has no status buttons *and* the API answers 403 if they try anyway.
+
+**Testing with time.** Sessions last 8 hours, but the SLA tests move the clock forward by days. The test helper signs in with a longer session; a separate test checks that the real limit ends a session at exactly 8 hours.
+
+### Verified
+- `npm run lint` clean · `npm test` 100/100 · `npm run build` succeeds · `npm run test:e2e` 7/7 in Chromium (about 5 s)
+- The 390 px browser test fails on the old stylesheet (page 677–693 px wide) and passes with the new one
+- Opened a database created by `main`'s code with this branch and `SEED_DEMO=true`: the tables were added, the 5 demo accounts created, reports gave 401 without a sign-in and 200 after signing in as `team.lead`
+- `npm run create-user` with a piped password creates a lead; a 5-character password is refused (exit code 1)
+- Screenshots taken from the production build with the demo data (desktop 1400 px; phone 390 px)
+
+### Practice questions
+1. What is the difference between authentication and authorisation? Where is each one in this code?
+2. Why is the session token in an `HttpOnly` cookie rather than in local storage? What does `SameSite=Lax` protect against?
+3. Why does the server return 404, not 403, when a requester opens someone else's ticket?
+4. Passwords use scrypt but session tokens use SHA-256. Why is a fast hash fine for one and not the other?
+5. The dashboard already hides buttons a user can't use. Why must the API check permissions again?
+6. An agent leaves the organisation. What happens to their open sessions and their tickets, and what would you add next (for example, reassigning their open tickets)?

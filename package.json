@@ -1,6 +1,6 @@
 {
   "name": "service-desk-ticketing-system",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -14,7 +14,9 @@
     "start": "node --no-warnings server/src/index.js",
     "seed": "node --no-warnings server/src/seed.js",
     "test": "vitest run",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "create-user": "node --no-warnings server/src/createUser.js",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "express": "^5.3.0",
@@ -24,6 +26,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.63.0",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.13",

@@ -1,0 +1,83 @@
+/**
+ * Who may do what. Pure functions, so every rule is easy to test and the
+ * API and the dashboard can't disagree: the server computes `permissions`
+ * for each ticket and the dashboard only shows those actions.
+ *
+ *   requester  raises tickets, sees and replies to their own tickets only
+ *   agent      works the whole queue; can take an unassigned ticket and
+ *              change the status of tickets assigned to them
+ *   lead       everything an agent can, plus assign to anyone, change any
+ *              ticket's status and see reports
+ *
+ * Agents can see reports too: a desk shares its SLA numbers.
+ */
+
+export const ROLES = ["requester", "agent", "lead"];
+
+export function isStaff(user) {
+  return user?.role === "agent" || user?.role === "lead";
+}
+
+const sameEmail = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+
+export function canViewTicket(user, ticket) {
+  if (!user || !ticket) return false;
+  return isStaff(user) || sameEmail(user.email, ticket.requesterEmail);
+}
+
+export function canViewReports(user) {
+  return isStaff(user);
+}
+
+/** Requesters reply to their own tickets; staff add work notes to any ticket. */
+export function canComment(user, ticket) {
+  return canViewTicket(user, ticket);
+}
+
+function scopeIgnoringStatus(user, ticket) {
+  if (!isStaff(user) || !ticket) return "none";
+  if (user.role === "lead") return "any";
+  return !ticket.assignee || ticket.assignee === user.username ? "self" : "none";
+}
+
+/**
+ * Assignment scope shown to the user: "any" (lead), "self" (agent taking an
+ * unassigned ticket or one already theirs), or "none". Closed tickets can't
+ * be assigned by anyone (the API answers 409 for that, as before).
+ */
+export function assignScope(user, ticket) {
+  return ticket?.status === "Closed" ? "none" : scopeIgnoringStatus(user, ticket);
+}
+
+/** Returns null if this user may assign the ticket to `assignee`, otherwise the reason. */
+export function assignDenied(user, ticket, assignee) {
+  const scope = scopeIgnoringStatus(user, ticket);
+  if (scope === "any") return null;
+  if (scope === "self" && assignee === user.username) return null;
+  if (!isStaff(user)) return "Only service desk staff can assign tickets.";
+  if (scope === "self") return "Agents can only assign tickets to themselves. Ask a team lead to assign someone else.";
+  return `This ticket is assigned to ${ticket.assignee}. Only a team lead can reassign it.`;
+}
+
+/** Leads can move any ticket; agents only the tickets assigned to them. */
+export function canChangeStatus(user, ticket) {
+  if (!isStaff(user) || !ticket) return false;
+  return user.role === "lead" || ticket.assignee === user.username;
+}
+
+export function statusDenied(user, ticket) {
+  if (canChangeStatus(user, ticket)) return null;
+  if (!isStaff(user)) return "Only service desk staff can change a ticket's status.";
+  return ticket.assignee
+    ? `Only ${ticket.assignee} (the assigned agent) or a team lead can change this ticket's status.`
+    : "Assign the ticket to yourself before changing its status.";
+}
+
+/** What the current user can do with this ticket (sent with every ticket). */
+export function ticketPermissions(user, ticket) {
+  return {
+    assign: assignScope(user, ticket),
+    changeStatus: canChangeStatus(user, ticket),
+    comment: canComment(user, ticket),
+  };
+}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../api.js";
+import { api, isStaff } from "../api.js";
 import { PriorityBadge, SlaIndicator, StatusBadge } from "../components/Badges.jsx";
 import { formatDateTime, formatDuration } from "../sla.js";
 import { useNow } from "../useNow.js";
@@ -19,11 +19,61 @@ function describeEvent(e) {
   }
 }
 
-export function TicketPage({ ticketId, onBack }) {
+const NO_PERMISSIONS = { assign: "none", changeStatus: false, comment: false };
+
+/** Assign controls: a drop-down for leads, "Assign to me" for agents. */
+function AssignControls({ ticket, user, busy, run }) {
+  const scope = ticket.permissions?.assign ?? "none";
+  const [agents, setAgents] = useState([]);
+  const [assignee, setAssignee] = useState("");
+
+  useEffect(() => {
+    if (scope !== "any") return undefined;
+    let cancelled = false;
+    api.agents().then((list) => !cancelled && setAgents(list)).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [scope]);
+
+  if (scope === "any") {
+    return (
+      <form
+        className="inline-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (assignee) run(() => api.assign(ticket.id, assignee));
+        }}
+      >
+        <label htmlFor="assignee">Assign to</label>
+        <select id="assignee" value={assignee} onChange={(e) => setAssignee(e.target.value)}>
+          <option value="">Choose an agent…</option>
+          {agents.map((a) => (
+            <option key={a.username} value={a.username} disabled={a.username === ticket.assignee}>
+              {a.displayName} ({a.username}){a.username === ticket.assignee ? " · current" : ""}
+            </option>
+          ))}
+        </select>
+        <button type="submit" disabled={busy || !assignee}>Assign</button>
+      </form>
+    );
+  }
+  if (scope === "self" && ticket.assignee !== user.username) {
+    return (
+      <p className="inline-form">
+        <button type="button" disabled={busy} onClick={() => run(() => api.assign(ticket.id, user.username))}>
+          Assign to me
+        </button>
+      </p>
+    );
+  }
+  return null;
+}
+
+export function TicketPage({ ticketId, user, onBack }) {
   const [ticket, setTicket] = useState(null);
   const [history, setHistory] = useState([]);
   const [error, setError] = useState("");
-  const [assignee, setAssignee] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState(0); // bump to reload after an action
@@ -60,9 +110,12 @@ export function TicketPage({ ticketId, onBack }) {
   if (error && !ticket) return <p role="alert" className="error">{error}</p>;
   if (!ticket) return <p className="muted">Loading…</p>;
 
+  const staff = isStaff(user);
+  const permissions = ticket.permissions ?? NO_PERMISSIONS;
+
   return (
     <section>
-      <button type="button" className="link" onClick={onBack}>← Back to queue</button>
+      <button type="button" className="link" onClick={onBack}>← Back to {staff ? "queue" : "my tickets"}</button>
 
       <header className="page-header">
         <h1>
@@ -100,60 +153,58 @@ export function TicketPage({ ticketId, onBack }) {
         </div>
 
         <div className="card">
-          <h2>Actions</h2>
-          {ticket.status !== "Closed" && (
-            <form
-              className="inline-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (assignee.trim()) run(() => api.assign(ticket.id, assignee.trim()));
-              }}
-            >
-              <label htmlFor="assignee">Assign to</label>
-              <input
-                id="assignee"
-                value={assignee}
-                onChange={(e) => setAssignee(e.target.value)}
-                placeholder="agent username"
-              />
-              <button type="submit" disabled={busy || !assignee.trim()}>Assign</button>
-            </form>
-          )}
+          <h2>{staff ? "Actions" : "Reply"}</h2>
+          {staff && <AssignControls ticket={ticket} user={user} busy={busy} run={run} />}
 
-          <label htmlFor="note">Note (required to resolve or to put on hold)</label>
-          <textarea
-            id="note"
-            rows={3}
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="Work note, hold reason or resolution details"
-          />
+          {permissions.comment && (
+            <>
+              <label htmlFor="note">
+                {staff ? "Note (required to resolve or to put on hold)" : "Message to the service desk"}
+              </label>
+              <textarea
+                id="note"
+                rows={3}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder={staff ? "Work note, hold reason or resolution details" : "Add details or answer a question from the agent"}
+              />
+            </>
+          )}
 
           <div className="button-row">
-            <button
-              type="button"
-              disabled={busy || !note.trim()}
-              onClick={() => run(() => api.addComment(ticket.id, note.trim()))}
-            >
-              Add note
-            </button>
-            {/* Only the transitions the workflow allows are offered. */}
-            {ticket.allowedNextStatuses.map((status) => (
+            {permissions.comment && (
               <button
-                key={status}
                 type="button"
-                className="primary"
-                disabled={busy || (NOTE_REQUIRED.includes(status) && !note.trim())}
-                title={status === "On Hold" ? "Pauses the resolution SLA clock" : undefined}
-                onClick={() => run(() => api.changeStatus(ticket.id, status, note.trim() || undefined))}
+                disabled={busy || !note.trim()}
+                onClick={() => run(() => api.addComment(ticket.id, note.trim()))}
               >
-                Move to {status}
+                {staff ? "Add note" : "Send reply"}
               </button>
-            ))}
+            )}
+            {/* Only the transitions the workflow allows, and only for someone allowed to make them. */}
+            {permissions.changeStatus &&
+              ticket.allowedNextStatuses.map((status) => (
+                <button
+                  key={status}
+                  type="button"
+                  className="primary"
+                  disabled={busy || (NOTE_REQUIRED.includes(status) && !note.trim())}
+                  title={status === "On Hold" ? "Pauses the resolution SLA clock" : undefined}
+                  onClick={() => run(() => api.changeStatus(ticket.id, status, note.trim() || undefined))}
+                >
+                  Move to {status}
+                </button>
+              ))}
           </div>
-          {ticket.allowedNextStatuses.length === 0 && (
+          {ticket.allowedNextStatuses.length === 0 ? (
             <p className="muted">Closed tickets cannot be changed.</p>
-          )}
+          ) : staff && !permissions.changeStatus ? (
+            <p className="muted small">
+              {ticket.assignee
+                ? `Only ${ticket.assignee} (the assigned agent) or a team lead can change the status.`
+                : "Assign the ticket to yourself to start working on it."}
+            </p>
+          ) : null}
         </div>
       </div>
 

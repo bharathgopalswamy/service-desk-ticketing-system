@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import request from "supertest";
 import { DatabaseSync } from "node:sqlite";
-import { createApp } from "../src/app.js";
-import { migrate, openDatabase } from "../src/db.js";
+import { migrate } from "../src/db.js";
+import { setup } from "./helpers.js";
 import { holdTimeFromHistory, isResolutionBreached, resumeSla, slaClockTime } from "../src/domain/sla.js";
 
 const HOUR = 3600_000;
@@ -58,23 +57,23 @@ describe("SLA pause rules (domain)", () => {
 
 describe("SLA pause through the API", () => {
   let clock;
-  let app;
+  let as;
   const advanceHours = (h) => { clock = new Date(clock.getTime() + h * HOUR); };
-  const status = (id, body) => request(app).patch(`/api/tickets/${id}/status`).set("X-Agent", "priya.n").send(body);
+  const status = (id, body) => as.priya.patch(`/api/tickets/${id}/status`).send(body);
 
-  beforeEach(() => {
+  beforeEach(async () => {
     clock = new Date("2026-11-26T09:00:00.000Z");
-    app = createApp({ db: openDatabase(":memory:"), now: () => clock });
+    ({ as } = await setup({ now: () => clock }));
   });
 
   // P2 ticket: 8-hour resolution SLA → due 17:00, moved to In Progress at 09:00.
   async function ticketInProgress() {
-    const res = await request(app).post("/api/tickets").send({
+    const res = await as.lead.post("/api/tickets").send({
       title: "Cannot log in to the student portal",
       description: "Login fails with 'account locked' after a password reset.",
       category: "Access", requesterEmail: "student@example.edu", impact: "Medium", urgency: "High",
     });
-    await request(app).patch(`/api/tickets/${res.body.id}/assignee`).send({ assignee: "priya.n" });
+    await as.lead.patch(`/api/tickets/${res.body.id}/assignee`).send({ assignee: "priya.n" });
     await status(res.body.id, { status: "In Progress" });
     return res.body.id;
   }
@@ -93,7 +92,7 @@ describe("SLA pause through the API", () => {
     expect(held.body).toMatchObject({ onHoldSince: "2026-11-26T11:00:00.000Z", slaPausedMs: 0 });
 
     advanceHours(10); // 21:00 — past the original 17:00 deadline, but the clock is stopped
-    const during = await request(app).get("/api/reports/summary");
+    const during = await as.lead.get("/api/reports/summary");
     expect(during.body).toMatchObject({ open: 1, onHold: 1, breached: 0 });
 
     const resumed = await status(id, { status: "In Progress" });
@@ -103,7 +102,7 @@ describe("SLA pause through the API", () => {
       resolveDueAt: "2026-11-27T03:00:00.000Z", // 17:00 + 10h on hold → still 6h left
     });
 
-    const history = await request(app).get(`/api/tickets/${id}/history`);
+    const history = await as.lead.get(`/api/tickets/${id}/history`);
     const types = history.body.map((e) => e.type);
     expect(types.slice(-4)).toEqual(["status_change", "sla_paused", "status_change", "sla_resumed"]);
     expect(history.body.at(-1)).toMatchObject({
@@ -113,7 +112,7 @@ describe("SLA pause through the API", () => {
     });
     expect(history.body.at(-1).note).toMatch(/after 10h 0m on hold/);
 
-    const after = await request(app).get("/api/reports/summary");
+    const after = await as.lead.get("/api/reports/summary");
     expect(after.body).toMatchObject({ onHold: 0, breached: 0, slaPausedHours: 10 });
   });
 
@@ -124,7 +123,7 @@ describe("SLA pause through the API", () => {
       advanceHours(hours);
       await status(id, { status: "In Progress" });
     }
-    const ticket = await request(app).get(`/api/tickets/${id}`);
+    const ticket = await as.lead.get(`/api/tickets/${id}`);
     expect(ticket.body.slaPausedMs).toBe(3.5 * HOUR);
     expect(ticket.body.resolveDueAt).toBe("2026-11-26T20:30:00.000Z");
   });
@@ -134,14 +133,14 @@ describe("SLA pause through the API", () => {
     advanceHours(9); // 18:00 — one hour past due
     await status(id, { status: "On Hold", note: "Waiting for replacement part." });
     advanceHours(5);
-    expect((await request(app).get("/api/reports/summary")).body.breached).toBe(1);
+    expect((await as.lead.get("/api/reports/summary")).body.breached).toBe(1);
 
     await status(id, { status: "In Progress" });
     advanceHours(0.5);
     const resolved = await status(id, { status: "Resolved", note: "Part replaced." });
     // Deadline moved by 5h (to 22:00) but the ticket was resolved at 23:30 → still late.
     expect(resolved.body.resolveDueAt).toBe("2026-11-26T22:00:00.000Z");
-    const report = await request(app).get("/api/reports/summary");
+    const report = await as.lead.get("/api/reports/summary");
     expect(report.body).toMatchObject({ breached: 1, slaCompliancePercent: 0 });
   });
 
@@ -154,7 +153,7 @@ describe("SLA pause through the API", () => {
     advanceHours(2);
     await status(id, { status: "Resolved", note: "Account unlocked." });
     // 27h after creation, but only 3h of SLA time used → on time.
-    expect((await request(app).get("/api/reports/summary")).body).toMatchObject({
+    expect((await as.lead.get("/api/reports/summary")).body).toMatchObject({
       breached: 0, slaCompliancePercent: 100, avgResolutionHours: 27,
     });
   });
