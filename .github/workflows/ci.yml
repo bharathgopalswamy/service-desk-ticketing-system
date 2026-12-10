@@ -59,3 +59,5 @@ jobs:
           curl -sf -c jar -H 'Content-Type: application/json' \
             -d '{"username":"team.lead","password":"demo1234"}' localhost:4000/api/auth/login
           curl -sf -b jar localhost:4000/api/reports/summary
+          # The shared SLA calendar code is in the image (business hours published).
+          curl -sf localhost:4000/api/meta | grep -q '"timeZone":"America/Halifax"'

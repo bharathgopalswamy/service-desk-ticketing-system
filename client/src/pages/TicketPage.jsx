@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, isStaff } from "../api.js";
 import { PriorityBadge, SlaIndicator, StatusBadge } from "../components/Badges.jsx";
-import { formatDateTime, formatDuration } from "../sla.js";
+import { formatDateTime, formatDuration, formatWeekdayDateTime } from "../sla.js";
+import { useTicketCalendar } from "../slaPolicy.js";
+import { describeCalendar, isWorkingTime, nextWorkingTime } from "../../../shared/slaCalendar.js";
 import { useNow } from "../useNow.js";
 
 // Statuses that need a note: the resolution, or the reason for a hold.
@@ -70,6 +72,24 @@ function AssignControls({ ticket, user, busy, run }) {
   return null;
 }
 
+/** Which hours count for this ticket, and whether the clock is running now. */
+function SlaHours({ ticket, calendar, now }) {
+  if (calendar.type !== "business") {
+    return <>24×7{ticket.priority === "P1" ? " (major incident: every hour counts)" : ""}</>;
+  }
+  const stopped = !ticket.resolvedAt && !ticket.onHoldSince && !isWorkingTime(calendar, now);
+  return (
+    <>
+      {calendar.label}: {describeCalendar(calendar)}
+      {stopped && (
+        <span className="muted small" data-testid="sla-clock-stopped">
+          {" "}· clock stopped, restarts {formatWeekdayDateTime(new Date(nextWorkingTime(calendar, now)).toISOString())}
+        </span>
+      )}
+    </>
+  );
+}
+
 export function TicketPage({ ticketId, user, onBack }) {
   const [ticket, setTicket] = useState(null);
   const [history, setHistory] = useState([]);
@@ -78,6 +98,7 @@ export function TicketPage({ ticketId, user, onBack }) {
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState(0); // bump to reload after an action
   const now = useNow();
+  const calendar = useTicketCalendar(ticket);
 
   useEffect(() => {
     let cancelled = false;
@@ -140,13 +161,16 @@ export function TicketPage({ ticketId, user, onBack }) {
             <dt>Impact / Urgency</dt><dd>{ticket.impact} / {ticket.urgency}</dd>
             <dt>Assignee</dt><dd>{ticket.assignee || "Unassigned"}</dd>
             <dt>Created</dt><dd>{formatDateTime(ticket.createdAt)}</dd>
+            <dt>SLA hours</dt><dd><SlaHours ticket={ticket} calendar={calendar} now={now} /></dd>
             <dt>Response due</dt><dd>{formatDateTime(ticket.responseDueAt)}</dd>
             <dt>Resolution due</dt><dd>{formatDateTime(ticket.resolveDueAt)}</dd>
             {ticket.onHoldSince && (
               <><dt>On hold since</dt><dd>{formatDateTime(ticket.onHoldSince)} (SLA clock paused)</dd></>
             )}
             {ticket.slaPausedMs > 0 && (
-              <><dt>Time on hold</dt><dd>{formatDuration(ticket.slaPausedMs)} (added to the deadline)</dd></>
+              <><dt>Time on hold</dt><dd>{formatDuration(ticket.slaPausedMs)} ({calendar.type === "business"
+                ? "the business-hours part was added to the deadline"
+                : "added to the deadline"})</dd></>
             )}
             <dt>Resolved</dt><dd>{formatDateTime(ticket.resolvedAt)}</dd>
           </dl>

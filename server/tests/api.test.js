@@ -33,7 +33,10 @@ describe("creating tickets", () => {
   it("calculates priority and SLA deadlines", async () => {
     const ticket = await createTicket();
     expect(ticket).toMatchObject({ id: 1, status: "New", priority: "P2" });
-    expect(ticket.resolveDueAt).toBe("2026-11-26T17:00:00.000Z"); // P2 = 8 hours
+    // P2 = 8 business hours. Created 09:00 UTC = 05:00 in Halifax, before the
+    // desk opens, so the clock starts at 08:00 local (12:00 UTC) → 16:00 local.
+    expect(ticket.resolveDueAt).toBe("2026-11-26T20:00:00.000Z");
+    expect(ticket).toMatchObject({ slaCalendar: "business", resolveTargetHours: 8, responseTargetHours: 2 });
     expect(ticket.allowedNextStatuses).toEqual(["Assigned"]);
   });
 

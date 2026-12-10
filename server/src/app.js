@@ -2,7 +2,7 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import { z } from "zod";
-import { IMPACTS, PRIORITIES, URGENCIES } from "./domain/sla.js";
+import { DEFAULT_SLA_POLICY, IMPACTS, PRIORITIES, SLA_TARGETS, URGENCIES } from "./domain/sla.js";
 import { STATUSES } from "./domain/workflow.js";
 import { createTicketRepository, TicketError } from "./ticketRepository.js";
 import { createReports } from "./reports.js";
@@ -77,8 +77,10 @@ function sessionCookie(req, token, maxAgeSeconds) {
  * @param sessionHours  how long a sign-in lasts (8 h; tests that simulate
  *                      days of SLA time pass a longer value).
  */
-export function createApp({ db, now, clientDist, demoAccounts = null, sessionHours = SESSION_HOURS } = {}) {
-  const tickets = createTicketRepository(db, { now });
+export function createApp({
+  db, now, clientDist, demoAccounts = null, sessionHours = SESSION_HOURS, slaPolicy = DEFAULT_SLA_POLICY,
+} = {}) {
+  const tickets = createTicketRepository(db, { now, slaPolicy });
   const reports = createReports(db, { now });
   const auth = createAuth(db, { now, sessionHours });
   const throttle = createLoginThrottle({ now });
@@ -112,7 +114,11 @@ export function createApp({ db, now, clientDist, demoAccounts = null, sessionHou
   app.get("/api/health", (req, res) => res.json({ status: "ok" }));
 
   app.get("/api/meta", (req, res) =>
-    res.json({ categories: CATEGORIES, impacts: IMPACTS, urgencies: URGENCIES, statuses: STATUSES, priorities: PRIORITIES })
+    res.json({
+      categories: CATEGORIES, impacts: IMPACTS, urgencies: URGENCIES, statuses: STATUSES, priorities: PRIORITIES,
+      // The dashboard uses the same calendars to count down SLA time.
+      sla: { targets: SLA_TARGETS, priorityCalendar: slaPolicy.priorityCalendar, calendars: slaPolicy.calendars },
+    })
   );
 
   // ---- Authentication -------------------------------------------------------

@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS tickets (
   response_due_at TEXT    NOT NULL,
   resolve_due_at  TEXT    NOT NULL,   -- effective deadline: moves later after each hold
   on_hold_since   TEXT,               -- start of the current hold (SLA clock paused)
-  sla_paused_ms   INTEGER NOT NULL DEFAULT 0  -- total time of finished holds
+  sla_paused_ms   INTEGER NOT NULL DEFAULT 0, -- total time of finished holds (wall clock)
+  sla_calendar    TEXT    NOT NULL DEFAULT '24x7' -- which hours count: '24x7' or 'business'
 );
 
 -- Audit trail: every change to a ticket is recorded, never edited.
@@ -62,41 +63,61 @@ CREATE INDEX IF NOT EXISTS idx_events_ticket    ON ticket_events(ticket_id);
 `;
 
 /**
- * Upgrades a database created before the SLA clock could pause (v0.2).
- * Adds the two columns, then replays each ticket's audit trail to credit
- * holds that already happened, so old tickets get the same deadlines they
- * would have had. Runs once: it does nothing if the columns exist.
+ * Upgrades older databases in place. Each step checks for its own column,
+ * so it runs once and does nothing afterwards. Returns true if anything changed.
+ *
+ *  1. v0.2 → hold columns: adds `on_hold_since` / `sla_paused_ms`, then
+ *     replays each ticket's audit trail to credit holds that already
+ *     happened, so old tickets get the deadlines they would have had.
+ *  2. v0.3b → `sla_calendar`: existing tickets were created on the 24×7
+ *     clock, so they keep '24x7' and their deadlines don't change. Only
+ *     tickets created from now on use business hours.
  */
 export function migrate(db) {
-  const columns = db.prepare("PRAGMA table_info(tickets)").all().map((c) => c.name);
-  if (columns.includes("on_hold_since")) return false;
+  const columns = () => db.prepare("PRAGMA table_info(tickets)").all().map((c) => c.name);
+  let changed = false;
 
+  if (!columns().includes("on_hold_since")) {
+    inTransaction(db, () => addHoldColumns(db));
+    changed = true;
+  }
+  if (!columns().includes("sla_calendar")) {
+    inTransaction(db, () => db.exec("ALTER TABLE tickets ADD COLUMN sla_calendar TEXT NOT NULL DEFAULT '24x7'"));
+    changed = true;
+  }
+  return changed;
+}
+
+function inTransaction(db, work) {
   db.exec("BEGIN");
   try {
-    db.exec("ALTER TABLE tickets ADD COLUMN on_hold_since TEXT");
-    db.exec("ALTER TABLE tickets ADD COLUMN sla_paused_ms INTEGER NOT NULL DEFAULT 0");
-
-    const held = db.prepare(`
-      SELECT DISTINCT ticket_id AS id FROM ticket_events
-      WHERE type = 'status_change' AND (to_value = 'On Hold' OR from_value = 'On Hold')`).all();
-    const eventsOf = db.prepare(`
-      SELECT type, from_value AS fromValue, to_value AS toValue, created_at AS createdAt
-      FROM ticket_events WHERE ticket_id = ? ORDER BY id`);
-    const update = db.prepare(`
-      UPDATE tickets SET on_hold_since = ?, sla_paused_ms = ?,
-        resolve_due_at = strftime('%Y-%m-%dT%H:%M:%fZ', resolve_due_at, '+' || (? / 1000.0) || ' seconds')
-      WHERE id = ?`);
-
-    for (const { id } of held) {
-      const { pausedMs, onHoldSince } = holdTimeFromHistory(eventsOf.all(id));
-      update.run(onHoldSince, pausedMs, pausedMs, id);
-    }
+    work();
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
   }
-  return true;
+}
+
+function addHoldColumns(db) {
+  db.exec("ALTER TABLE tickets ADD COLUMN on_hold_since TEXT");
+  db.exec("ALTER TABLE tickets ADD COLUMN sla_paused_ms INTEGER NOT NULL DEFAULT 0");
+
+  const held = db.prepare(`
+    SELECT DISTINCT ticket_id AS id FROM ticket_events
+    WHERE type = 'status_change' AND (to_value = 'On Hold' OR from_value = 'On Hold')`).all();
+  const eventsOf = db.prepare(`
+    SELECT type, from_value AS fromValue, to_value AS toValue, created_at AS createdAt
+    FROM ticket_events WHERE ticket_id = ? ORDER BY id`);
+  const update = db.prepare(`
+    UPDATE tickets SET on_hold_since = ?, sla_paused_ms = ?,
+      resolve_due_at = strftime('%Y-%m-%dT%H:%M:%fZ', resolve_due_at, '+' || (? / 1000.0) || ' seconds')
+    WHERE id = ?`);
+
+  for (const { id } of held) {
+    const { pausedMs, onHoldSince } = holdTimeFromHistory(eventsOf.all(id));
+    update.run(onHoldSince, pausedMs, pausedMs, id);
+  }
 }
 
 /** Opens a database (":memory:" for tests) and makes sure the tables exist. */

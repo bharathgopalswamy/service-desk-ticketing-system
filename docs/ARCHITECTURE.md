@@ -159,16 +159,41 @@ sequenceDiagram
 - **Deadline moves on resume, not continuously.** `resolve_due_at` always holds the effective deadline, so the reports keep comparing one column, and a resolved ticket's on-time/late result can be read straight from the row.
 - **A hold can't hide a breach.** The deadline moves by the hold time only, so a ticket that was already late when it went on hold is still late afterwards.
 - **A reason is required** to put a ticket on hold (400 otherwise), so holds are explainable in an SLA review. The reason is the note on the `status_change` event.
-- **"At risk"** is measured against the SLA target itself (`due − created − sla_paused_ms`), not the target plus hold time.
+- **"At risk"** is measured against the SLA target itself (`resolveTargetHours` from the API, in SLA hours), not the target plus hold time.
 - **Upgrading older databases.** `migrate()` in `db.js` runs on start-up. If the pause columns are missing (a v0.2 database), it adds them in a transaction and replays each ticket's status changes (`holdTimeFromHistory`) to credit holds that already happened and to mark tickets currently on hold. It is a no-op once the columns exist.
 - **Average resolution time** in the report is still calendar time (including holds); `slaPausedHours` reports the total time on hold separately.
+
+## Business-hours SLA calendars
+
+P1 tickets are major incidents and run on a 24×7 clock. P2–P4 tickets count only the desk's opening hours. The calendar code lives in `shared/slaCalendar.js` and is imported by both the API and the dashboard, so the server's deadlines and the browser's countdown use exactly the same arithmetic.
+
+```mermaid
+flowchart LR
+  P[priority] -->|DEFAULT_SLA_POLICY| C{calendar id}
+  C -->|P1| T[24x7]
+  C -->|P2-P4| B[business: Mon-Fri 08:00-17:00 America/Halifax, minus holidays]
+  T & B --> A["addSlaTime(calendar, createdAt, target)"]
+  A --> D[(response_due_at, resolve_due_at, sla_calendar)]
+  D --> R[breach checks and report SQL compare instants, unchanged]
+  D --> U["dashboard: slaTimeBetween(calendar, now, due) = time left"]
+```
+
+- **Deadlines stay real instants.** A calendar only decides *which* instant "8 business hours" lands on. Breach checks, the report SQL and the On Hold logic still compare timestamps, so none of them had to change.
+- **Two functions do the work:** `addSlaTime(cal, start, ms)` (the deadline for a target) and `slaTimeBetween(cal, a, b)` (SLA time between two instants). They are inverses, and a test checks that on 200 generated cases. Both walk the calendar day by day: skip non-working weekdays and holidays, then take the overlap with that day's opening window.
+- **Time zones and daylight saving time.** Opening hours are local (08:00 in Halifax), but deadlines are UTC. `zonedTimeToUtc()` asks `Intl.DateTimeFormat` for the zone's offset on that date, so 08:00 is 12:00 UTC in winter and 11:00 UTC in summer. No date library is needed.
+- **Each ticket records its calendar** in `sla_calendar` (`'24x7'` or `'business'`). Changing the policy later doesn't rewrite old deadlines; tickets from before this feature were upgraded to `'24x7'`, the clock they were created on.
+- **On Hold on business hours.** When a hold ends, `resumeSla()` measures the hold in the ticket's calendar (`heldSlaMs`) and moves the deadline by that much SLA time. `sla_paused_ms` still records the clock time on hold, which is what a person would call "time on hold".
+- **Dashboard.** `GET /api/meta` publishes the targets, the calendars and which priority uses which. `App` loads it with the session and shares it through a React context. Time *left* is SLA time; lateness ("breached 2 h ago") is clock time since the deadline, so it matches the timestamps on the page. Long business-hours countdowns are shown in hours ("66h 50m"), because "2d 18h" would read as calendar days.
 
 ## Key decisions
 
 | Decision | Why | Trade-off / next step |
 |---|---|---|
 | Priority derived from impact × urgency | Consistent triage between agents; mirrors ITIL practice | Matrix is hard-coded; could move to configuration |
-| SLA due dates stored at creation | Changing SLA targets later doesn't rewrite history | Clock runs 24/7 — business-hours clock is on the roadmap |
+| SLA due dates stored at creation | Changing SLA targets later doesn't rewrite history | — |
+| Business-hours calendar picked by priority (P1 24×7, P2–P4 business hours) and stored per ticket | Matches how service desks staff P1 on-call vs. office hours; policy changes don't rewrite old deadlines | One calendar for the whole desk; per-team or per-customer calendars would need a calendar table |
+| Calendar code shared by API and dashboard (`shared/`), no date library | One implementation, tested once; `Intl` already knows time-zone rules | The holiday list is code, not data an admin can edit; it needs a yearly update |
+| Lateness shown in clock time, time left in SLA time | "Breached 2 h ago" matches the timestamps; "6 h left" matches the working time an agent has | Two kinds of duration on one screen, so the business-hours label says "outside hours" when the clock is stopped |
 | On Hold pauses the clock by moving the stored deadline on resume | One deadline column for reports; resolved tickets keep a fixed answer; the audit trail shows each move | Two extra columns to keep consistent, so status changes now run in a transaction |
 | Schema upgrade in code (`migrate()`), replayed from the audit trail | The live demo and local databases keep working without a manual step | No migration tool yet; a numbered-migration approach (like Flyway) fits once PostgreSQL arrives |
 | Append-only audit table | Who-did-what-when is required for escalations and SLA reviews | Grows over time; would need archiving at scale |
@@ -184,6 +209,7 @@ sequenceDiagram
 ## Testing strategy
 
 - **Domain tests** — every priority combination, SLA due-date maths, breach edge cases, allowed/blocked transitions.
+- **Business-hours tests** — opening/closing edges, weekends, holidays, a daylight-saving change, adding and measuring agree on 200 generated cases, invalid calendars rejected, P3 deadlines across a weekend, a weekend hold that moves the deadline by 2 business hours, reports not counting weekend time as a breach, and upgrading a database from before calendars (`server/tests/businessHours.test.js`). Client tests cover the countdown in business hours, "outside hours", and the 24×7 fallback.
 - **SLA pause tests** — clock frozen on hold, deadline moved by the exact hold time, several holds add up, breach before a hold stays a breach, hold reason required, report counts, and upgrading a v0.2 database (`server/tests/slaPause.test.js`).
 - **API tests (Supertest)** — full ticket lifecycle against an in-memory database with a controllable clock, validation errors, 404/409 paths, report numbers.
 - **Auth tests** — hashing and salts, cookie flags (HttpOnly, SameSite, Secure behind HTTPS), same answer for wrong user and wrong password, token stored only as a hash, lock-out after 5 failures and release after 15 minutes, sign-out, 8-hour expiry, deactivated users, cross-site requests blocked, every protected endpoint answers 401 without a sign-in (`server/tests/auth.test.js`).

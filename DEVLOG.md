@@ -200,3 +200,56 @@ Until now anyone who could reach the app could do anything, and the "who" in the
 4. Passwords use scrypt but session tokens use SHA-256. Why is a fast hash fine for one and not the other?
 5. The dashboard already hides buttons a user can't use. Why must the API check permissions again?
 6. An agent leaves the organisation. What happens to their open sessions and their tickets, and what would you add next (for example, reassigning their open tickets)?
+
+---
+
+## 2026-12-10 — v0.3 (c): business-hours SLA clock
+
+### Why
+Until now every SLA ran 24 hours a day. A P3 raised at 16:30 on a Friday had a 24-hour target, so it showed as breached by Saturday afternoon, when nobody is meant to be working. Real service desks measure most tickets in business hours and keep only major incidents (P1) on a 24×7 clock. This was the last v0.3 item, and it builds on the On Hold pause from v0.3 (a).
+
+### What changed
+
+| Area | What | Files |
+|---|---|---|
+| Calendars | 24×7 and business-hours calendars: `addSlaTime` (deadline for a target), `slaTimeBetween` (SLA time between two instants), `isWorkingTime`, `nextWorkingTime`, time-zone and DST handling with `Intl`, validation, demo holiday list | `shared/slaCalendar.js` |
+| Policy | `DEFAULT_SLA_POLICY`: P1 24×7, P2–P4 business hours; `calculateDueDates` and `resumeSla` take a calendar | `server/src/domain/sla.js` |
+| Tickets | New `sla_calendar` column chosen from the priority at creation; API returns `slaCalendar`, `responseTargetHours`, `resolveTargetHours`; a hold moves the deadline by its business-hours part and the audit note says so | `server/src/ticketRepository.js`, `server/src/db.js` |
+| Upgrade | `migrate()` now runs in steps; existing tickets get `'24x7'`, so their deadlines don't change | `server/src/db.js` |
+| API | `GET /api/meta` publishes targets, calendars and which priority uses which | `server/src/app.js` |
+| Dashboard | Policy loaded with the session (React context); countdown in business hours, "outside hours" with the restart time in the tooltip, long countdowns in hours; ticket page "SLA hours" row | `client/src/sla.js`, `client/src/slaPolicy.js`, `client/src/components/Badges.jsx`, `client/src/pages/TicketPage.jsx`, `client/src/App.jsx` |
+| Docker / CI | Image copies `shared/`; the smoke test checks `/api/meta` | `Dockerfile`, `.github/workflows/ci.yml` |
+| Tests | +31 (23 server, 8 client) and 1 Playwright test | `server/tests/businessHours.test.js`, `client/tests/sla.test.jsx`, `e2e/slaHours.spec.js` |
+| Docs | README (feature, calendar table with examples, 2 screenshots), ARCHITECTURE (new section with diagram, 3 decisions) | |
+
+### Key concepts
+
+**Deadline as an instant.** "8 business hours" is turned into a real UTC timestamp when the ticket is created. Everything that checks breaches (the API, the report SQL, the On Hold logic) still just compares timestamps, so none of it changed. Only the step that *picks* the deadline, and the countdown that shows time left, know about calendars.
+
+**Walking the calendar.** To add 8 business hours from Friday 15:00, go day by day: Friday has 2 hours left before 17:00, Saturday and Sunday are skipped, Monday supplies the remaining 6 → Monday 14:00. Measuring time between two instants walks the same days and adds up the overlap with each opening window. The two functions are inverses, and a test checks that on 200 generated start times and durations.
+
+**Time zones and daylight saving.** Opening hours are local ("08:00 in Halifax") but the database stores UTC. 08:00 in Halifax is 12:00 UTC in winter and 11:00 UTC in summer. `Intl.DateTimeFormat` knows the rules for every zone, so the code asks it for the local time of an instant and works out the offset; a test crosses the March 2027 change.
+
+**Calendar stored per ticket.** If the policy changes (say P2 moves to 24×7), tickets already open keep the clock they were promised. It's the same idea as storing due dates at creation. The upgrade gives every older ticket `'24x7'`, the clock it was created on.
+
+**On Hold on business hours.** A hold from Friday 16:00 to Monday 09:00 is 65 hours on the wall, but only 2 of them were business hours (16:00–17:00 Friday, 08:00–09:00 Monday). The deadline moves later by 2 business hours, not 65 hours. "Time on hold" on the ticket still shows the 65 hours, because that's what the requester experienced.
+
+**Same code in the browser and the server.** The calendar file has no dependencies, so the API and the React app import the same functions. The server publishes the calendar in `/api/meta`, so the dashboard can never count down on different hours than the server used.
+
+### Verified
+- `npm run lint` ✅ · `npm test` 131/131 (was 100) ✅ · `npm run build` ✅ · Playwright 8/8 in Chromium ✅
+- Production build checked at 19:50 Halifax time (after closing): P1 counts down normally, P2–P4 show "· outside hours", the ticket page says the clock restarts Fri 08:00; no console errors; no horizontal scroll at 390 px
+- Upgrade: a database without `sla_calendar` keeps its tickets' deadlines and marks them `'24x7'`; running the upgrade again changes nothing
+
+### Limits (documented, not hidden)
+- One calendar for the whole desk; per-team or per-customer calendars would need a calendar table.
+- Holidays are a list in code (2026–2027 demo list); a real desk would maintain them as data.
+- Average resolution time in the report is still clock time.
+
+### Practice questions
+1. Why store the deadline as a UTC timestamp instead of storing "8 business hours" and working it out in every query?
+2. A P2 (8 h) is raised Friday at 15:00 with Mon–Fri 08:00–17:00 hours. When is it due? What if Monday is a holiday?
+3. How does the code find 08:00 in Halifax in UTC, and what goes wrong if you hard-code UTC−4?
+4. Why does each ticket remember its calendar? What would happen to open tickets if you didn't?
+5. A ticket goes on hold Friday 16:00 and comes off Monday 09:00. How far does the deadline move, and why is that fair?
+6. Why do the server and the dashboard share one calendar file, and how does the dashboard get the holiday list?

@@ -13,6 +13,8 @@ ENV NODE_ENV=production PORT=4000 DATABASE_FILE=/data/service-desk.db
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY server ./server
+# SLA calendar code shared by the API and the dashboard.
+COPY shared ./shared
 COPY --from=build /app/client/dist ./client/dist
 RUN mkdir -p /data && chown node:node /data
 USER node
