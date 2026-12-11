@@ -6,6 +6,7 @@ import { DEFAULT_SLA_POLICY, IMPACTS, PRIORITIES, SLA_TARGETS, URGENCIES } from 
 import { STATUSES } from "./domain/workflow.js";
 import { createTicketRepository, TicketError } from "./ticketRepository.js";
 import { createReports } from "./reports.js";
+import { createExports, EVENT_COLUMNS, TICKET_COLUMNS, toCsv } from "./exports.js";
 import { AuthError, createAuth, createLoginThrottle, readCookie, SESSION_COOKIE, SESSION_HOURS } from "./auth.js";
 import {
   assignDenied, canViewReports, canViewTicket, isStaff, statusDenied, ticketPermissions,
@@ -36,6 +37,12 @@ const statusSchema = z.object({
   note: z.string().trim().min(1).max(2000).optional(),
 });
 const commentSchema = z.object({ note: z.string().trim().min(1).max(2000) });
+// Export date range: local dates (the desk's time zone), both optional and inclusive.
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "use YYYY-MM-DD")
+  .refine((d) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().startsWith(d), "not a real date");
+const exportQuerySchema = z.object({ from: isoDate.optional(), to: isoDate.optional() })
+  .refine((q) => !q.from || !q.to || q.from <= q.to, { message: "from must not be after to", path: ["from"] });
+
 const loginSchema = z.object({
   username: z.string().trim().min(1).max(40),
   password: z.string().min(1).max(200),
@@ -82,6 +89,7 @@ export function createApp({
 } = {}) {
   const tickets = createTicketRepository(db, { now, slaPolicy });
   const reports = createReports(db, { now });
+  const exports = createExports(db, { now });
   const auth = createAuth(db, { now, sessionHours });
   const throttle = createLoginThrottle({ now });
   const app = express();
@@ -224,6 +232,34 @@ export function createApp({
     if (!canViewReports(req.user)) throw new AuthError("Only service desk staff can see reports.", 403);
     res.json(reports.summary());
   });
+
+  // ---- CSV exports for Power BI / Excel (staff only, like reports) ------------
+
+  function sendCsv(req, res, name, columns, rows) {
+    const { from, to } = req.exportRange;
+    const range = from || to ? `-${from ?? "start"}-to-${to ?? "latest"}` : "";
+    res.set({
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="service-desk-${name}${range}.csv"`,
+      // Exports contain operational data: don't keep copies in shared caches.
+      "Cache-Control": "no-store",
+      "X-Row-Count": String(rows.length),
+    });
+    // The byte-order mark tells Excel the file is UTF-8.
+    res.send(`\uFEFF${toCsv(columns, rows)}`);
+  }
+
+  app.use("/api/exports", requireUser, (req, res, next) => {
+    if (!canViewReports(req.user)) throw new AuthError("Only service desk staff can export data.", 403);
+    req.exportRange = parse(exportQuerySchema, req.query);
+    next();
+  });
+
+  app.get("/api/exports/tickets.csv", (req, res) =>
+    sendCsv(req, res, "tickets", TICKET_COLUMNS, exports.tickets(req.exportRange)));
+
+  app.get("/api/exports/ticket-events.csv", (req, res) =>
+    sendCsv(req, res, "ticket-events", EVENT_COLUMNS, exports.events(req.exportRange)));
 
   app.use("/api", (req, res) => res.status(404).json({ message: "Not found." }));
 
