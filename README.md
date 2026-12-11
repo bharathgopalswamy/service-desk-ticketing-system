@@ -7,7 +7,7 @@
 
 An IT service desk backend modelled on how internal support teams handle incidents: tickets get a priority from **impact × urgency**, carry **SLA deadlines**, move through a controlled **status workflow**, and keep a full **audit trail**. A reporting endpoint gives the numbers a support lead reviews each week.
 
-> Status: **v0.3 in progress** — SLA clock pauses while On Hold ✅, sign-in with requester / agent / team lead roles ✅, business-hours SLA next. REST API, React dashboard, demo data, 100 automated tests + 7 browser tests, Docker. Portfolio project with fictional data.
+> Status: **v0.4 in progress** — v0.3 done (SLA pause on hold, sign-in and roles, business-hours SLA clock); CSV export for Power BI / Excel ✅, knowledge base next. REST API, React dashboard, demo data, 159 automated tests + 10 browser tests, Docker. Portfolio project with fictional data.
 
 ![Ticket queue](docs/screenshots/queue.png)
 
@@ -37,6 +37,10 @@ It demonstrates the day-to-day logic of IT support and application support work 
 |---|---|
 | ![Queue outside business hours](docs/screenshots/queue.png) | ![Ticket on business hours](docs/screenshots/ticket-business-hours.png) |
 
+| Reports page: CSV exports for Power BI / Excel, with an optional date range | |
+|---|---|
+| ![Export data card](docs/screenshots/reports-export.png) | See [docs/POWER_BI.md](docs/POWER_BI.md) for the data model and DAX measures |
+
 | Phone (390 px): sidebar becomes a top bar, queue scrolls inside its box | New ticket (staff raise tickets for someone else) |
 |---|---|
 | <img src="docs/screenshots/mobile-queue.png" alt="Queue on a phone" width="300"> | ![New ticket](docs/screenshots/new-ticket.png) |
@@ -52,6 +56,7 @@ It demonstrates the day-to-day logic of IT support and application support work 
 - **Sign-in and roles** — requester, agent and team lead accounts (see [Roles](#roles)). Passwords are stored as salted scrypt hashes; sessions are random tokens in an `HttpOnly`, `SameSite=Lax` cookie (only a SHA-256 hash of the token is stored) and end after 8 hours; 5 failed sign-ins lock a username for 15 minutes; a wrong username and a wrong password get the same answer. The server enforces every rule; the dashboard only shows the actions the server says this user has
 - **Audit trail** — every creation, assignment, status change and comment is recorded with actor and time
 - **Reporting** — totals, open and on-hold tickets, SLA breaches (on-hold tickets judged at the moment the hold started), total time on hold, SLA compliance %, average resolution time, and counts by status, priority and category, all in SQL
+- **CSV export for Power BI / Excel** — two files that join on `ticket_id`: one row per ticket with every SLA result already worked out (response Met/Missed/Pending, resolution Met/Breached/On track/Paused, resolution hours, hours on hold, reopen count), and one row per audit event. Optional date range by the desk's local date. The SLA columns use the same functions as the API, so the export reconciles with the Reports page (checked by tests). No email addresses, descriptions or comment text are exported, requesters aren't named, and cells that look like spreadsheet formulas are neutralised. [docs/POWER_BI.md](docs/POWER_BI.md) has the column guide, data model and DAX measures
 - **Input validation** with Zod; parameterised SQL queries only
 - **Dashboard (React)** — sign-in page, queue sorted by priority with a live SLA countdown (on track / at risk / breached / paused), ticket detail with audit trail and only the allowed actions, create form with a live priority preview, a reports page, and an "Assigned to me" filter. Works at phone width (390 px) with no sideways page scroll
 
@@ -139,8 +144,10 @@ npm run create-user -- --username sam.o --name "Sam Okafor" --email sam@example.
 | PATCH | `/api/tickets/:id/status` | Change status (assigned agent or lead; `note` required for Resolved and On Hold; On Hold pauses the resolution SLA) |
 | POST | `/api/tickets/:id/comments` | Add a work note or reply |
 | GET | `/api/reports/summary` | SLA and volume report (staff) |
+| GET | `/api/exports/tickets.csv?from=&to=` | Tickets with SLA results as CSV (staff); `from`/`to` are optional local dates `YYYY-MM-DD` |
+| GET | `/api/exports/ticket-events.csv?from=&to=` | Audit events of those tickets as CSV (staff) |
 
-Everything under `/api/tickets`, `/api/agents` and `/api/reports` needs a sign-in (401 otherwise). Not allowed → 403 with the reason; someone else's ticket → 404.
+Everything under `/api/tickets`, `/api/agents`, `/api/reports` and `/api/exports` needs a sign-in (401 otherwise). Not allowed → 403 with the reason; someone else's ticket → 404.
 
 Example (with the demo data loaded):
 
@@ -177,6 +184,7 @@ server/
 │   ├── db.js                # Schema + upgrade of older databases
 │   ├── ticketRepository.js  # Ticket queries + rules + audit events
 │   ├── reports.js           # Reporting SQL
+│   ├── exports.js           # CSV exports for Power BI / Excel
 │   ├── seed.js              # Fictional demo data
 │   ├── app.js               # Routes, validation, errors, static files
 │   └── index.js             # Entry point
@@ -191,7 +199,7 @@ e2e/                         # Playwright browser tests (see e2e/README.md)
 - [x] v0.1 — API, SLA rules, workflow, audit trail, reporting
 - [x] v0.2 — React agent dashboard, demo data, Docker, architecture docs
 - [x] v0.3 — SLA clock pauses while On Hold · sign-in and roles (requester / agent / lead) · business-hours SLA clock
-- [ ] v0.4 — Knowledge-base articles linked to resolutions; CSV export and a Power BI report; PostgreSQL option
+- [ ] v0.4 — CSV export + documented Power BI model ✅ · knowledge-base articles linked to resolutions · PostgreSQL option
 
 ## Development log
 
