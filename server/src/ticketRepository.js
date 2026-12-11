@@ -1,4 +1,7 @@
-import { calculateDueDates, calculatePriority, formatDuration, resumeSla } from "./domain/sla.js";
+import {
+  DEFAULT_SLA_POLICY, SLA_TARGETS, calculateDueDates, calculatePriority, calendarIdFor, formatDuration,
+  resumeSla, slaCalendar,
+} from "./domain/sla.js";
 import { canTransition, allowedNextStatuses } from "./domain/workflow.js";
 
 export class TicketError extends Error {
@@ -30,6 +33,11 @@ function toTicket(row) {
     resolveDueAt: row.resolve_due_at,
     onHoldSince: row.on_hold_since,
     slaPausedMs: row.sla_paused_ms,
+    // Which hours count for this ticket's SLA ("24x7" or "business"), and the
+    // targets in SLA hours, so the dashboard can show time left correctly.
+    slaCalendar: row.sla_calendar,
+    responseTargetHours: SLA_TARGETS[row.priority]?.responseHours,
+    resolveTargetHours: SLA_TARGETS[row.priority]?.resolveHours,
     allowedNextStatuses: allowedNextStatuses(row.status),
   };
 }
@@ -38,7 +46,7 @@ function toTicket(row) {
  * All database access for tickets lives here, so routes stay thin and
  * every query uses parameters (no string-built SQL → no SQL injection).
  */
-export function createTicketRepository(db, { now = () => new Date() } = {}) {
+export function createTicketRepository(db, { now = () => new Date(), slaPolicy = DEFAULT_SLA_POLICY } = {}) {
   const addEvent = db.prepare(`
     INSERT INTO ticket_events (ticket_id, type, from_value, to_value, note, actor, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)`);
@@ -56,16 +64,18 @@ export function createTicketRepository(db, { now = () => new Date() } = {}) {
   function create(input, actor = input.requesterEmail) {
     const createdAt = now().toISOString();
     const priority = calculatePriority(input.impact, input.urgency);
-    const { responseDueAt, resolveDueAt } = calculateDueDates(priority, createdAt);
+    // The calendar is chosen once, from the priority, and stored with the ticket.
+    const calendarId = calendarIdFor(priority, slaPolicy);
+    const { responseDueAt, resolveDueAt } = calculateDueDates(priority, createdAt, slaCalendar(calendarId, slaPolicy));
 
     const result = db
       .prepare(`
         INSERT INTO tickets (title, description, category, requester_email, impact, urgency,
-          priority, status, created_at, updated_at, response_due_at, resolve_due_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'New', ?, ?, ?, ?)`)
+          priority, status, created_at, updated_at, response_due_at, resolve_due_at, sla_calendar)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'New', ?, ?, ?, ?, ?)`)
       .run(
         input.title, input.description, input.category, input.requesterEmail,
-        input.impact, input.urgency, priority, createdAt, createdAt, responseDueAt, resolveDueAt
+        input.impact, input.urgency, priority, createdAt, createdAt, responseDueAt, resolveDueAt, calendarId
       );
 
     const id = Number(result.lastInsertRowid);
@@ -142,10 +152,13 @@ export function createTicketRepository(db, { now = () => new Date() } = {}) {
       onHoldSince = timestamp;
       slaEvent = ["sla_paused", null, null, "Resolution SLA clock paused while the ticket is On Hold."];
     } else if (ticket.status === "On Hold" && ticket.onHoldSince) {
-      const resumed = resumeSla(ticket, timestamp);
+      const resumed = resumeSla(ticket, timestamp, slaCalendar(ticket.slaCalendar, slaPolicy));
+      const moved = resumed.heldSlaMs === resumed.heldMs
+        ? "deadline moved later by the same time."
+        : `${formatDuration(resumed.heldSlaMs)} of that was in business hours, so the deadline moved later by ${formatDuration(resumed.heldSlaMs)} of business time.`;
       slaEvent = [
         "sla_resumed", ticket.resolveDueAt, resumed.resolveDueAt,
-        `Resolution SLA clock restarted after ${formatDuration(resumed.heldMs)} on hold; deadline moved later by the same time.`,
+        `Resolution SLA clock restarted after ${formatDuration(resumed.heldMs)} on hold; ${moved}`,
       ];
       ({ resolveDueAt, slaPausedMs } = resumed);
       onHoldSince = null;

@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { migrate } from "../src/db.js";
 import { setup } from "./helpers.js";
-import { holdTimeFromHistory, isResolutionBreached, resumeSla, slaClockTime } from "../src/domain/sla.js";
+import {
+  ROUND_THE_CLOCK_POLICY, holdTimeFromHistory, isResolutionBreached, resumeSla, slaClockTime,
+} from "../src/domain/sla.js";
 
 const HOUR = 3600_000;
 
@@ -32,6 +34,7 @@ describe("SLA pause rules (domain)", () => {
     );
     expect(result).toEqual({
       heldMs: 3 * HOUR + 20 * 60_000,
+      heldSlaMs: 3 * HOUR + 20 * 60_000, // 24×7: every held hour counts
       slaPausedMs: 4 * HOUR + 20 * 60_000,
       resolveDueAt: "2026-11-26T20:20:00.000Z",
     });
@@ -63,7 +66,9 @@ describe("SLA pause through the API", () => {
 
   beforeEach(async () => {
     clock = new Date("2026-11-26T09:00:00.000Z");
-    ({ as } = await setup({ now: () => clock }));
+    // These tests check the pause arithmetic on the 24×7 clock; the same
+    // rules on business hours are tested in businessHours.test.js.
+    ({ as } = await setup({ now: () => clock, slaPolicy: ROUND_THE_CLOCK_POLICY }));
   });
 
   // P2 ticket: 8-hour resolution SLA → due 17:00, moved to In Progress at 09:00.

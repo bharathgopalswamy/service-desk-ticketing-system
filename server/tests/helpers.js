@@ -20,12 +20,13 @@ export const USERS = {
  * Low scrypt cost keeps the tests fast; production uses the default.
  * Sessions last 30 days here because SLA tests move the clock forward by
  * days; auth.test.js checks the real 8-hour limit.
+ * slaPolicy defaults to the app's (P1 24×7, P2–P4 business hours).
  */
-export async function setup({ now, sessionHours = 24 * 30 } = {}) {
+export async function setup({ now, sessionHours = 24 * 30, slaPolicy } = {}) {
   const db = openDatabase(":memory:");
   const auth = createAuth(db, { now });
   for (const user of Object.values(USERS)) await auth.createUser({ ...user, password: PASSWORD }, { cost: 1024 });
-  const app = createApp({ db, now, sessionHours });
+  const app = createApp({ db, now, sessionHours, slaPolicy });
 
   const as = {};
   for (const [key, user] of Object.entries(USERS)) {

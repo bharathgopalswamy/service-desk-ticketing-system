@@ -5,6 +5,7 @@ import { TicketPage } from "./pages/TicketPage.jsx";
 import { NewTicketPage } from "./pages/NewTicketPage.jsx";
 import { ReportsPage } from "./pages/ReportsPage.jsx";
 import { LoginPage } from "./pages/LoginPage.jsx";
+import { SlaPolicyContext } from "./slaPolicy.js";
 
 // Minimal hash router: #/queue, #/tickets/12, #/new, #/reports
 function parseHash(hash) {
@@ -17,6 +18,8 @@ export function App() {
   // undefined = still checking the session, null = signed out
   const [user, setUser] = useState(undefined);
   const [notice, setNotice] = useState("");
+  // SLA calendars from the API; null while loading.
+  const [slaPolicy, setSlaPolicy] = useState(null);
 
   useEffect(() => {
     const onChange = () => setRoute(parseHash(window.location.hash));
@@ -26,6 +29,7 @@ export function App() {
 
   useEffect(() => {
     api.me().then(({ user }) => setUser(user)).catch(() => setUser(null));
+    api.meta().then((meta) => setSlaPolicy(meta.sla ?? { calendars: {} })).catch(() => setSlaPolicy({ calendars: {} }));
     // Any 401 later on (session expired) brings the sign-in page back.
     setSignedOutHandler(() => {
       setNotice("Your session has ended. Please sign in again.");
@@ -47,7 +51,7 @@ export function App() {
     }
   }, []);
 
-  if (user === undefined) return <p className="muted center">Loading…</p>;
+  if (user === undefined || slaPolicy === null) return <p className="muted center">Loading…</p>;
   if (user === null) {
     return (
       <LoginPage
@@ -68,6 +72,7 @@ export function App() {
   const page = !staff && route.page === "reports" ? "queue" : route.page;
 
   return (
+    <SlaPolicyContext.Provider value={slaPolicy}>
     <div className="layout">
       <aside className="sidebar">
         <div className="brand">Service Desk</div>
@@ -104,5 +109,6 @@ export function App() {
         )}
       </main>
     </div>
+    </SlaPolicyContext.Provider>
   );
 }

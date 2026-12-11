@@ -33,6 +33,10 @@ It demonstrates the day-to-day logic of IT support and application support work 
 |---|---|
 | ![Ticket on hold](docs/screenshots/ticket-on-hold.png) | ![Ticket resumed after a hold](docs/screenshots/ticket-hold-history.png) |
 
+| Queue after closing time: P2–P4 count business hours, P1 runs 24×7 | Ticket page: which hours count, and when the clock restarts |
+|---|---|
+| ![Queue outside business hours](docs/screenshots/queue.png) | ![Ticket on business hours](docs/screenshots/ticket-business-hours.png) |
+
 | Phone (390 px): sidebar becomes a top bar, queue scrolls inside its box | New ticket (staff raise tickets for someone else) |
 |---|---|
 | <img src="docs/screenshots/mobile-queue.png" alt="Queue on a phone" width="300"> | ![New ticket](docs/screenshots/new-ticket.png) |
@@ -41,6 +45,7 @@ It demonstrates the day-to-day logic of IT support and application support work 
 
 - **ITIL-style priority matrix** — impact (High/Medium/Low) × urgency → P1–P4
 - **SLA targets** per priority (response and resolution), with breach detection
+- **Business-hours SLA clock** — P1 major incidents run 24×7; P2–P4 count only the desk's opening hours (Mon–Fri 08:00–17:00 Atlantic time, minus holidays), so a P3 raised at 16:30 on a Friday isn't late on Saturday. Daylight saving time is handled. Each ticket stores which calendar it was created under, so changing the policy never rewrites existing deadlines. The dashboard counts down in business hours and shows "outside hours" and when the clock restarts
 - **Status workflow** — New → Assigned → In Progress ⇄ On Hold → Resolved → Closed (resolved tickets can be reopened); invalid moves return `409`
 - **Resolution notes required** before a ticket can be resolved
 - **SLA clock pauses while On Hold** — waiting on the requester, a vendor or another team doesn't count against the resolution SLA. A hold needs a reason; when work restarts, the deadline moves later by exactly the time on hold, and both moments are written to the audit trail. A ticket that breached before the hold stays breached. Older databases are upgraded on start-up by replaying past holds from the audit trail
@@ -74,7 +79,16 @@ Tickets can only be assigned to active agent or lead accounts, so there are no t
 | P3 | 8 h | 24 h |
 | P4 | 24 h | 72 h |
 
-**On Hold:** the resolution clock stops while a ticket is On Hold and restarts when it goes back to In Progress. Example: a P2 ticket (8 h) put on hold after 2 h with 6 h left, and left on hold overnight for 10 h, comes back with 6 h left; its deadline has moved 10 h later. The response SLA isn't affected, because a ticket can only go on hold after work has started. The clock still runs 24/7 otherwise; business hours are a later v0.3 item.
+**On Hold:** the resolution clock stops while a ticket is On Hold and restarts when it goes back to In Progress. Example: a P2 ticket (8 h) put on hold after 2 h with 6 h left, and left on hold overnight for 10 h, comes back with 6 h left; its deadline has moved 10 h later. The response SLA isn't affected, because a ticket can only go on hold after work has started. For business-hours tickets, only the business-hours part of a hold moves the deadline: a hold from Friday 16:00 to Monday 09:00 is 65 clock hours but 2 business hours.
+
+**Business hours:** the hours above are counted on a calendar chosen by priority:
+
+| Priority | Calendar | Example |
+|---|---|---|
+| P1 | 24×7 | A P1 raised Saturday 02:00 is due Saturday 06:00 |
+| P2–P4 | Business hours: Mon–Fri 08:00–17:00, `America/Halifax`, closed on holidays | A P2 (8 h) raised Friday 15:00 is due Monday 14:00 (2 h Friday + 6 h Monday) |
+
+The calendar is defined in [`shared/slaCalendar.js`](shared/slaCalendar.js) (`SERVICE_DESK_HOURS`); the holiday list is a demo list of public holidays commonly observed in Nova Scotia for 2026–2027, which an organisation would replace with its own closure days. The policy (which priority uses which calendar) is `DEFAULT_SLA_POLICY` in `server/src/domain/sla.js`. Tickets created before this feature keep the 24×7 deadlines they were given.
 
 ## Tech stack
 
@@ -111,7 +125,7 @@ npm run create-user -- --username sam.o --name "Sam Okafor" --email sam@example.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/health` | Health check (public) |
-| GET | `/api/meta` | Allowed categories, impacts, urgencies, statuses, priorities (public) |
+| GET | `/api/meta` | Allowed categories, impacts, urgencies, statuses, priorities, and the SLA policy (targets, calendars, which priority uses which) (public) |
 | POST | `/api/auth/login` | Sign in `{ username, password }` → session cookie (401 wrong details, 429 after 5 failures) |
 | POST | `/api/auth/logout` | Sign out (204) |
 | GET | `/api/auth/me` | The signed-in user, or `{ user: null }` |
@@ -152,7 +166,8 @@ client/
 │   ├── pages/               # Sign-in, Queue, Ticket, New ticket, Reports
 │   ├── components/Badges.jsx
 │   ├── api.js               # REST client
-│   └── sla.js               # SLA countdown state
+│   ├── sla.js               # SLA countdown state
+│   └── slaPolicy.js         # SLA calendars from the API (React context)
 └── tests/                   # React Testing Library + SLA unit tests
 server/
 ├── src/
@@ -166,6 +181,8 @@ server/
 │   ├── app.js               # Routes, validation, errors, static files
 │   └── index.js             # Entry point
 └── tests/
+shared/
+└── slaCalendar.js           # 24×7 / business-hours calendars, used by API and dashboard
 e2e/                         # Playwright browser tests (see e2e/README.md)
 ```
 
@@ -173,7 +190,7 @@ e2e/                         # Playwright browser tests (see e2e/README.md)
 
 - [x] v0.1 — API, SLA rules, workflow, audit trail, reporting
 - [x] v0.2 — React agent dashboard, demo data, Docker, architecture docs
-- [ ] v0.3 — ✅ SLA clock pauses while On Hold · ✅ sign-in and roles (requester / agent / lead) · ⬜ business-hours SLA
+- [x] v0.3 — SLA clock pauses while On Hold · sign-in and roles (requester / agent / lead) · business-hours SLA clock
 - [ ] v0.4 — Knowledge-base articles linked to resolutions; CSV export and a Power BI report; PostgreSQL option
 
 ## Development log
