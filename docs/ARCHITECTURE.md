@@ -92,6 +92,7 @@ erDiagram
     text note
     text actor
     text created_at
+    text visibility "public | internal (staff-only work note)"
   }
 ```
 
@@ -135,6 +136,26 @@ sequenceDiagram
 - **What's stored.** Passwords only as salted scrypt hashes (`scrypt$N$salt$hash`, so the cost can be raised later). Sessions only as a SHA-256 hash of the token, so a copy of the database can't be used to sign in. Expired sessions are removed at the next sign-in and when used.
 - **Signing out** deletes the session row, so the old cookie stops working immediately; deactivating a user (`active = 0`) does the same for all their sessions.
 - **Demo mode.** With `SEED_DEMO=true`, 5 fictional accounts are created on first start (tickets and accounts are checked separately, so an existing database also gets the accounts) and `/api/auth/demo` lists them for the sign-in page. Without demo data, the first account is created with `npm run create-user`.
+
+## Internal notes and public replies
+
+A ticket's timeline holds two kinds of note: **public replies**, which the requester sees, and **internal work notes**, which only staff see (vendor case numbers, diagnosis, a colleague's name). The kind is stored on each event as `ticket_events.visibility` (`'public'` or `'internal'`, enforced by a `CHECK` constraint).
+
+```mermaid
+flowchart LR
+  N["POST /api/tickets/:id/comments {note, visibility?}"] --> P{"noteVisibilities(user, ticket)"}
+  P -->|staff: internal, public<br/>default internal| W[(ticket_events.visibility)]
+  P -->|requester: public only<br/>internal → 403| W
+  W --> H{"GET /history"}
+  H -->|staff| ALL[every event]
+  H -->|requester| PUB["WHERE visibility = 'public'"]
+```
+
+- **Rules in one place.** `noteVisibilities()` in `domain/permissions.js` says which kinds this user may write (the first one is the default); `noteDenied()` gives the reason for a 403. The list is also sent in each ticket's `permissions`, so the dashboard shows the choice only to staff.
+- **Internal by default for staff.** Forgetting to choose then keeps a note private; the opposite default would publish it.
+- **Filtered in SQL.** For a requester the history query itself leaves out internal rows, so private text never reaches the browser (not just hidden by CSS). Tests check the JSON a requester receives.
+- **Status notes are public.** A resolution note or hold reason explains what is happening to the requester's ticket, so it stays visible. To stop internal text leaking through that path, the dashboard disables status buttons while text is typed as an internal note and says why.
+- **Upgrade: when in doubt, hide.** Before this, the dashboard labelled every staff note "Work note" but requesters could read them. `migrate()` keeps a note public only if a requester account wrote it; staff notes and notes by unknown authors (from before sign-in existed) become internal.
 
 ## SLA clock and On Hold
 
@@ -204,12 +225,15 @@ flowchart LR
 | scrypt from `node:crypto`, no auth library | No extra dependencies; memory-hard hashing; easy to explain | No password reset or MFA yet; a real deployment would use the organisation's single sign-on (SAML/OIDC) |
 | Permissions as pure functions sent with each ticket | One source of truth for the API and the UI; every rule unit-tested | The UI still needs a page reload to see permission changes made by someone else |
 | 404 for other people's tickets | Doesn't reveal which ticket ids exist | Slightly less obvious to debug than a 403 |
+| Note visibility stored per event, filtered in the history query | Private notes never leave the server for a requester; one table keeps the whole timeline in order | Every new event type must choose a visibility; anything not marked internal is public |
+| Staff notes internal by default; status buttons off while an internal note is typed | The mistake that hurts (publishing a private note) needs a deliberate choice | Resolving with a note takes one extra click ("Reply to requester") |
 | In-memory sign-in throttle per username | Slows password guessing with no extra infrastructure | Resets on restart and isn't shared between processes; per-IP limits would be the next step |
 
 ## Testing strategy
 
 - **Domain tests** — every priority combination, SLA due-date maths, breach edge cases, allowed/blocked transitions.
 - **Business-hours tests** — opening/closing edges, weekends, holidays, a daylight-saving change, adding and measuring agree on 200 generated cases, invalid calendars rejected, P3 deadlines across a weekend, a weekend hold that moves the deadline by 2 business hours, reports not counting weekend time as a breach, and upgrading a database from before calendars (`server/tests/businessHours.test.js`). Client tests cover the countdown in business hours, "outside hours", and the 24×7 fallback.
+- **Note visibility tests** — which roles may write which kind, the default per role, 403 for a requester's internal note with nothing written, 400 for an unknown value, the database `CHECK`, the requester's JSON never containing internal text, the demo data, and upgrading databases with and without a users table (`server/tests/notes.test.js`). Client tests cover the picker, the disabled status buttons and the "Staff only" marking; a Playwright test runs the agent → requester journey.
 - **SLA pause tests** — clock frozen on hold, deadline moved by the exact hold time, several holds add up, breach before a hold stays a breach, hold reason required, report counts, and upgrading a v0.2 database (`server/tests/slaPause.test.js`).
 - **API tests (Supertest)** — full ticket lifecycle against an in-memory database with a controllable clock, validation errors, 404/409 paths, report numbers.
 - **Auth tests** — hashing and salts, cookie flags (HttpOnly, SameSite, Secure behind HTTPS), same answer for wrong user and wrong password, token stored only as a hash, lock-out after 5 failures and release after 15 minutes, sign-out, 8-hour expiry, deactivated users, cross-site requests blocked, every protected endpoint answers 401 without a sign-in (`server/tests/auth.test.js`).

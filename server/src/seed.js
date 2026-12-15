@@ -35,7 +35,7 @@ const DEMO_TICKETS = [
     description: "Account was created yesterday but login fails with 'user not provisioned'.",
     requesterEmail: "hr.onboarding@example.edu",
     steps: [["assign", "marcus.l", 1], ["status", "In Progress", 2],
-            ["comment", "Role mapping missing in the identity system; raised with IAM team.", 3],
+            ["internal", "Role mapping missing in the identity system; raised with IAM team (their ref IAM-2291).", 3],
             ["status", "On Hold", 3.5, "Waiting for the IAM team to add the missing role mapping."]],
   },
   {
@@ -62,6 +62,9 @@ const DEMO_TICKETS = [
     description: "Applicants report bounce-backs when emailing the admissions address.",
     requesterEmail: "taylor.reid@example.edu",
     steps: [["assign", "marcus.l", 0.5], ["status", "In Progress", 1],
+            ["internal", "Message trace shows external mail rejected by the 'Block auto-forward' transport rule.", 1.5],
+            ["reply", "Could you forward one of the bounce-back messages an applicant received? It shows which rule rejected it.", 2],
+            ["requester-reply", "Forwarded two bounce-backs from this morning.", 3],
             ["status", "Resolved", 10, "Mail-flow rule was blocking external senders; rule corrected."]],
   },
   {
@@ -115,7 +118,11 @@ export function seed(db, { now = new Date() } = {}) {
         assignee = value;
       }
       if (kind === "status") repo.changeStatus(ticket.id, value, actor, note);
-      if (kind === "comment") repo.addComment(ticket.id, value, actor);
+      // Notes: staff work notes (internal), staff replies the requester sees,
+      // and replies from the requester.
+      if (kind === "internal") repo.addComment(ticket.id, value, actor, "internal");
+      if (kind === "reply") repo.addComment(ticket.id, value, actor, "public");
+      if (kind === "requester-reply") repo.addComment(ticket.id, value, requester?.username ?? t.requesterEmail, "public");
     }
   }
   return DEMO_TICKETS.length;

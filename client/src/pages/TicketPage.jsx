@@ -14,14 +14,37 @@ function describeEvent(e) {
     case "created": return "Ticket created";
     case "assigned": return `Assigned to ${e.toValue}${e.fromValue ? ` (was ${e.fromValue})` : ""}`;
     case "status_change": return `Status: ${e.fromValue} → ${e.toValue}`;
-    case "comment": return "Work note";
+    case "comment": return e.visibility === "internal" ? "Internal note" : "Reply";
     case "sla_paused": return "SLA clock paused";
     case "sla_resumed": return `SLA clock restarted · resolution now due ${formatDateTime(e.toValue)}`;
     default: return e.type;
   }
 }
 
-const NO_PERMISSIONS = { assign: "none", changeStatus: false, comment: false };
+const NO_PERMISSIONS = { assign: "none", changeStatus: false, comment: false, noteVisibilities: [] };
+
+const NOTE_KINDS = {
+  internal: { label: "Internal note", hint: "Staff only. The requester never sees it.", button: "Add internal note" },
+  public: { label: "Reply to requester", hint: "The requester sees this on their ticket.", button: "Send reply to requester" },
+};
+
+/** Staff choose between an internal work note and a reply the requester will see. */
+function NoteKindPicker({ value, onChange }) {
+  return (
+    <fieldset className="note-kind">
+      <legend>This note is</legend>
+      {Object.entries(NOTE_KINDS).map(([kind, { label, hint }]) => (
+        <label key={kind} className={`note-kind-option${value === kind ? " selected" : ""}`}>
+          <input type="radio" name="note-kind" value={kind} checked={value === kind} onChange={() => onChange(kind)} />
+          <span>
+            <strong>{label}</strong>
+            <span className="muted small">{hint}</span>
+          </span>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
 
 /** Assign controls: a drop-down for leads, "Assign to me" for agents. */
 function AssignControls({ ticket, user, busy, run }) {
@@ -95,6 +118,7 @@ export function TicketPage({ ticketId, user, onBack }) {
   const [history, setHistory] = useState([]);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
+  const [noteKind, setNoteKind] = useState(null); // null = this user's default
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState(0); // bump to reload after an action
   const now = useNow();
@@ -133,6 +157,12 @@ export function TicketPage({ ticketId, user, onBack }) {
 
   const staff = isStaff(user);
   const permissions = ticket.permissions ?? NO_PERMISSIONS;
+  // Kinds of note this user may add; the first is the default (internal for staff).
+  const kinds = permissions.noteVisibilities ?? (permissions.comment ? ["public"] : []);
+  const kind = kinds.includes(noteKind) ? noteKind : kinds[0];
+  // Notes sent with a status change (resolution, hold reason) are shown to the
+  // requester, so text typed as an internal note can't be sent that way.
+  const internalTextTyped = kind === "internal" && note.trim() !== "";
 
   return (
     <section>
@@ -182,6 +212,7 @@ export function TicketPage({ ticketId, user, onBack }) {
 
           {permissions.comment && (
             <>
+              {kinds.length > 1 && <NoteKindPicker value={kind} onChange={setNoteKind} />}
               <label htmlFor="note">
                 {staff ? "Note (required to resolve or to put on hold)" : "Message to the service desk"}
               </label>
@@ -190,8 +221,13 @@ export function TicketPage({ ticketId, user, onBack }) {
                 rows={3}
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                placeholder={staff ? "Work note, hold reason or resolution details" : "Add details or answer a question from the agent"}
+                placeholder={staff ? "Work note, reply, hold reason or resolution details" : "Add details or answer a question from the agent"}
               />
+              {staff && (
+                <p className="muted small">
+                  A note sent with a status change (resolution, hold reason) is shown to the requester.
+                </p>
+              )}
             </>
           )}
 
@@ -200,9 +236,9 @@ export function TicketPage({ ticketId, user, onBack }) {
               <button
                 type="button"
                 disabled={busy || !note.trim()}
-                onClick={() => run(() => api.addComment(ticket.id, note.trim()))}
+                onClick={() => run(() => api.addComment(ticket.id, note.trim(), kind))}
               >
-                {staff ? "Add note" : "Send reply"}
+                {staff ? NOTE_KINDS[kind].button : "Send reply"}
               </button>
             )}
             {/* Only the transitions the workflow allows, and only for someone allowed to make them. */}
@@ -212,7 +248,7 @@ export function TicketPage({ ticketId, user, onBack }) {
                   key={status}
                   type="button"
                   className="primary"
-                  disabled={busy || (NOTE_REQUIRED.includes(status) && !note.trim())}
+                  disabled={busy || internalTextTyped || (NOTE_REQUIRED.includes(status) && !note.trim())}
                   title={status === "On Hold" ? "Pauses the resolution SLA clock" : undefined}
                   onClick={() => run(() => api.changeStatus(ticket.id, status, note.trim() || undefined))}
                 >
@@ -220,6 +256,12 @@ export function TicketPage({ ticketId, user, onBack }) {
                 </button>
               ))}
           </div>
+          {permissions.changeStatus && internalTextTyped && ticket.allowedNextStatuses.length > 0 && (
+            <p className="muted small" data-testid="internal-status-hint">
+              Status changes are off while an internal note is typed, because a status note is shown to the requester.
+              Add it as an internal note first, or switch to “Reply to requester”.
+            </p>
+          )}
           {ticket.allowedNextStatuses.length === 0 ? (
             <p className="muted">Closed tickets cannot be changed.</p>
           ) : staff && !permissions.changeStatus ? (
@@ -236,9 +278,12 @@ export function TicketPage({ ticketId, user, onBack }) {
         <h2>Audit trail</h2>
         <ol className="timeline">
           {history.map((e) => (
-            <li key={e.id}>
+            <li key={e.id} className={e.visibility === "internal" ? "internal" : undefined}>
               <span className="muted">{formatDateTime(e.createdAt)} · {e.actor}</span>
-              <strong>{describeEvent(e)}</strong>
+              <strong>
+                {describeEvent(e)}
+                {e.visibility === "internal" && <span className="badge badge-internal">Staff only</span>}
+              </strong>
               {e.note && <p>{e.note}</p>}
             </li>
           ))}
