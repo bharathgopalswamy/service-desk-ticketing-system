@@ -33,7 +33,10 @@ CREATE TABLE IF NOT EXISTS ticket_events (
   to_value   TEXT,
   note       TEXT,
   actor      TEXT    NOT NULL,
-  created_at TEXT    NOT NULL
+  created_at TEXT    NOT NULL,
+  -- 'internal' = staff-only work note; everything else is 'public' (the
+  -- requester sees it on their ticket).
+  visibility TEXT    NOT NULL DEFAULT 'public' CHECK (visibility IN ('public', 'internal'))
 );
 
 -- Accounts. Passwords are stored only as scrypt hashes.
@@ -72,6 +75,11 @@ CREATE INDEX IF NOT EXISTS idx_events_ticket    ON ticket_events(ticket_id);
  *  2. v0.3b → `sla_calendar`: existing tickets were created on the 24×7
  *     clock, so they keep '24x7' and their deadlines don't change. Only
  *     tickets created from now on use business hours.
+ *  3. v0.4 → `ticket_events.visibility`: before this, every note was shown
+ *     to the requester, but the dashboard called staff notes "work notes".
+ *     When in doubt, hide: existing notes stay public only if a requester
+ *     account wrote them; any other note (staff, or an unknown author from
+ *     before sign-in existed) becomes internal.
  */
 export function migrate(db) {
   const columns = () => db.prepare("PRAGMA table_info(tickets)").all().map((c) => c.name);
@@ -83,6 +91,11 @@ export function migrate(db) {
   }
   if (!columns().includes("sla_calendar")) {
     inTransaction(db, () => db.exec("ALTER TABLE tickets ADD COLUMN sla_calendar TEXT NOT NULL DEFAULT '24x7'"));
+    changed = true;
+  }
+  const eventColumns = db.prepare("PRAGMA table_info(ticket_events)").all().map((c) => c.name);
+  if (!eventColumns.includes("visibility")) {
+    inTransaction(db, () => addVisibilityColumn(db));
     changed = true;
   }
   return changed;
@@ -97,6 +110,18 @@ function inTransaction(db, work) {
     db.exec("ROLLBACK");
     throw error;
   }
+}
+
+function addVisibilityColumn(db) {
+  db.exec(`ALTER TABLE ticket_events ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'
+           CHECK (visibility IN ('public', 'internal'))`);
+  // A database from before sign-in (v0.2) has no users table: no note can be
+  // shown to be a requester's, so all of them become internal.
+  const hasUsers = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users'").get();
+  db.exec(`
+    UPDATE ticket_events SET visibility = 'internal'
+    WHERE type = 'comment'
+      ${hasUsers ? "AND actor NOT IN (SELECT username FROM users WHERE role = 'requester')" : ""}`);
 }
 
 function addHoldColumns(db) {

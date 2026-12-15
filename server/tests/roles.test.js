@@ -39,7 +39,7 @@ describe("permission rules (domain)", () => {
     expect(canChangeStatus(lead, marcusTicket)).toBe(true);
     expect(canChangeStatus(jane, unassigned)).toBe(false);
     expect([jane, priya, lead].map(canViewReports)).toEqual([false, true, true]);
-    expect(ticketPermissions(jane, unassigned)).toEqual({ assign: "none", changeStatus: false, comment: true });
+    expect(ticketPermissions(jane, unassigned)).toEqual({ assign: "none", changeStatus: false, comment: true, noteVisibilities: ["public"] });
   });
 });
 
@@ -61,7 +61,7 @@ describe("roles through the API", () => {
     const res = await as.jane.post("/api/tickets").send({ ...newTicket, requesterEmail: "someone.else@example.com" });
     expect(res.status).toBe(201);
     expect(res.body.requesterEmail).toBe("jane@example.com");
-    expect(res.body.permissions).toEqual({ assign: "none", changeStatus: false, comment: true });
+    expect(res.body.permissions).toEqual({ assign: "none", changeStatus: false, comment: true, noteVisibilities: ["public"] });
     const history = await as.jane.get(`/api/tickets/${res.body.id}/history`);
     expect(history.body[0]).toMatchObject({ type: "created", actor: "jane" });
   });
@@ -107,7 +107,7 @@ describe("roles through the API", () => {
 
     // Marcus can see it but can't take it over or work it.
     const view = await as.marcus.get(`/api/tickets/${id}`);
-    expect(view.body.permissions).toEqual({ assign: "none", changeStatus: false, comment: true });
+    expect(view.body.permissions).toEqual({ assign: "none", changeStatus: false, comment: true, noteVisibilities: ["internal", "public"] });
     expect((await as.marcus.patch(`/api/tickets/${id}/assignee`).send({ assignee: "marcus.l" })).status).toBe(403);
     const status = await as.marcus.patch(`/api/tickets/${id}/status`).send({ status: "In Progress" });
     expect(status.status).toBe(403);

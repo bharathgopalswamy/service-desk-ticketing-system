@@ -9,10 +9,11 @@
 | Requester | Sees only their own tickets, no Reports link, raises a ticket without an email field, can reply; the API refuses reports (403), status changes (403) and other people's tickets (404) |
 | Agent | Takes a new ticket ("Assign to me") and works it; on a colleague's ticket gets no status buttons and an explanation; "Assigned to me" filter |
 | Lead | Reassigns from the staff drop-down; the audit trail names the lead; Reports open |
+| Internal notes | An agent adds an internal note (status buttons wait while it's typed) and a reply on demo ticket 1; signed in as the requester, the reply is there and the internal note is in neither the page nor the API answer; the API refuses a requester's internal note (403) |
 | Phone width | 390 px: no horizontal page scroll on the sign-in page and every page, for a requester and a lead |
 
 Every test fails if the browser logs a console error, unless the test lists it as expected (the 401 Chrome logs for a wrong password).
 
-Tests run one at a time (`workers: 1`) because they share one server and database. Tests that change data create their own ticket, except the lead test, which reassigns demo ticket 7.
+Tests run one at a time (`workers: 1`) because they share one server and database. Tests that change data create their own ticket, except the lead test, which reassigns demo ticket 7, and the notes test, which adds two notes to demo ticket 1.
 
 Locally the browser comes from `@playwright/test` (pinned to 1.63.0); CI installs Chromium with `npx playwright install --with-deps chromium`.

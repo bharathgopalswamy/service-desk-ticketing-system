@@ -15,7 +15,7 @@ function ticket(overrides = {}) {
     category: "Network", requesterEmail: "a@example.com", impact: "Medium", urgency: "High",
     priority: "P2", status: "New", assignee: null, createdAt: past, updatedAt: past,
     firstResponseAt: null, resolvedAt: null, responseDueAt: future, resolveDueAt: future,
-    allowedNextStatuses: ["Assigned"], permissions: { assign: "any", changeStatus: true, comment: true }, ...overrides,
+    allowedNextStatuses: ["Assigned"], permissions: { assign: "any", changeStatus: true, comment: true, noteVisibilities: ["internal", "public"] }, ...overrides,
   };
 }
 
@@ -86,7 +86,9 @@ describe("TicketPage", () => {
     mockTicket(ticket({ status: "In Progress", allowedNextStatuses: ["On Hold", "Resolved"] }));
     render(<TicketPage ticketId={1} user={lead} onBack={() => {}} />);
 
-    await userEvent.type(await screen.findByLabelText(/Note/), "Reset VPN profile");
+    // Status notes are shown to the requester, so the note is written as a reply.
+    await userEvent.click(await screen.findByRole("radio", { name: /Reply to requester/ }));
+    await userEvent.type(screen.getByLabelText(/Note/), "Reset VPN profile");
     await userEvent.click(screen.getByRole("button", { name: "Move to Resolved" }));
 
     const call = fetchMock.mock.calls.find(([, opts]) => opts?.method === "PATCH");
@@ -102,7 +104,8 @@ describe("TicketPage on hold", () => {
     );
     render(<TicketPage ticketId={1} user={lead} onBack={() => {}} />);
 
-    await userEvent.type(await screen.findByLabelText(/Note/), "Waiting for the user to reboot");
+    await userEvent.click(await screen.findByRole("radio", { name: /Reply to requester/ }));
+    await userEvent.type(screen.getByLabelText(/Note/), "Waiting for the user to reboot");
     await userEvent.click(screen.getByRole("button", { name: "Move to On Hold" }));
 
     const call = fetchMock.mock.calls.find(([, opts]) => opts?.method === "PATCH");
