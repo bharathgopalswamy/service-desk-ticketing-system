@@ -77,6 +77,16 @@ h1 { overflow-wrap: anywhere; }
 .timeline { list-style: none; padding: 0; margin: 0; }
 .timeline li { padding: .5rem 0 .5rem 1rem; border-left: 2px solid var(--border); display: flex; flex-direction: column; gap: .15rem; }
 .timeline p { margin: .2rem 0 0; }
+/* Internal (staff-only) notes stand out so nobody mistakes them for a reply the requester saw. */
+.timeline li.internal { border-left-color: #b7791f; background: #fffaf0; }
+.badge-internal { margin-left: .5rem; background: #fdf0d5; color: #7b4a06; }
+.note-kind { border: 0; padding: 0; margin: 0 0 .75rem; display: grid; gap: .4rem; }
+.note-kind legend { font-weight: 600; margin-bottom: .3rem; padding: 0; }
+.note-kind-option { display: flex; gap: .5rem; align-items: flex-start; padding: .45rem .6rem; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; font-weight: normal; }
+.note-kind-option span { display: flex; flex-direction: column; }
+.note-kind-option.selected { border-color: #b7791f; background: #fffaf0; }
+.note-kind-option:has(input[value="public"]).selected { border-color: var(--accent); background: var(--accent-soft); }
+.note-kind-option input { margin-top: .2rem; }
 .form { display: flex; flex-direction: column; gap: .4rem; max-width: 640px; }
 .form label { font-size: .85rem; color: var(--muted); margin-top: .4rem; }
 .form-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: .75rem; }

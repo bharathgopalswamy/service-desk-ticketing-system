@@ -51,8 +51,9 @@ export const api = {
     request(`/tickets/${id}/assignee`, { method: "PATCH", body: JSON.stringify({ assignee }) }),
   changeStatus: (id, status, note) =>
     request(`/tickets/${id}/status`, { method: "PATCH", body: JSON.stringify({ status, note }) }),
-  addComment: (id, note) =>
-    request(`/tickets/${id}/comments`, { method: "POST", body: JSON.stringify({ note }) }),
+  // visibility: "internal" (staff-only work note) or "public" (the requester sees it).
+  addComment: (id, note, visibility) =>
+    request(`/tickets/${id}/comments`, { method: "POST", body: JSON.stringify({ note, visibility }) }),
   summary: () => request("/reports/summary"),
 };
 

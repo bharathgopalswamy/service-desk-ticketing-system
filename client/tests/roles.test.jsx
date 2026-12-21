@@ -110,7 +110,7 @@ describe("ticket actions follow the user's permissions", () => {
   }
 
   it("a requester can reply but gets no status or assign buttons", async () => {
-    mockTicket(ticket({ permissions: { assign: "none", changeStatus: false, comment: true } }));
+    mockTicket(ticket({ permissions: { assign: "none", changeStatus: false, comment: true, noteVisibilities: ["public"] } }));
     render(<TicketPage ticketId={1} user={USERS.taylor} onBack={() => {}} />);
 
     expect(await screen.findByRole("heading", { name: "Reply" })).toBeInTheDocument();
@@ -120,16 +120,16 @@ describe("ticket actions follow the user's permissions", () => {
   });
 
   it("an agent sees why they can't change another agent's ticket", async () => {
-    mockTicket(ticket({ permissions: { assign: "none", changeStatus: false, comment: true } }));
+    mockTicket(ticket({ permissions: { assign: "none", changeStatus: false, comment: true, noteVisibilities: ["internal", "public"] } }));
     render(<TicketPage ticketId={1} user={USERS.priya} onBack={() => {}} />);
 
     expect(await screen.findByText(/Only marcus\.l \(the assigned agent\) or a team lead/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Move to/ })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Add note" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add internal note" })).toBeInTheDocument();
   });
 
   it("an agent can take an unassigned ticket with one click", async () => {
-    mockTicket(ticket({ status: "New", assignee: null, allowedNextStatuses: ["Assigned"], permissions: { assign: "self", changeStatus: false, comment: true } }));
+    mockTicket(ticket({ status: "New", assignee: null, allowedNextStatuses: ["Assigned"], permissions: { assign: "self", changeStatus: false, comment: true, noteVisibilities: ["internal", "public"] } }));
     render(<TicketPage ticketId={1} user={USERS.priya} onBack={() => {}} />);
 
     await userEvent.click(await screen.findByRole("button", { name: "Assign to me" }));
@@ -140,7 +140,7 @@ describe("ticket actions follow the user's permissions", () => {
 
   it("a lead picks the assignee from the list of staff", async () => {
     mockTicket(
-      ticket({ permissions: { assign: "any", changeStatus: true, comment: true } }),
+      ticket({ permissions: { assign: "any", changeStatus: true, comment: true, noteVisibilities: ["internal", "public"] } }),
       [{ username: "marcus.l", displayName: "Marcus Lee", role: "agent" }, { username: "priya.n", displayName: "Priya Nair", role: "agent" }]
     );
     render(<TicketPage ticketId={1} user={USERS.lead} onBack={() => {}} />);

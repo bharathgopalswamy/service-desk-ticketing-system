@@ -9,6 +9,9 @@
  *   lead       everything an agent can, plus assign to anyone, change any
  *              ticket's status and see reports
  *
+ * Notes on a ticket are either public replies (the requester sees them) or
+ * internal work notes (staff only). Requesters only ever write public replies.
+ *
  * Agents can see reports too: a desk shares its SLA numbers.
  */
 
@@ -32,6 +35,30 @@ export function canViewReports(user) {
 /** Requesters reply to their own tickets; staff add work notes to any ticket. */
 export function canComment(user, ticket) {
   return canViewTicket(user, ticket);
+}
+
+export const NOTE_VISIBILITIES = ["internal", "public"];
+
+/**
+ * Which kinds of note this user may add to this ticket. Staff: internal work
+ * notes and public replies; requesters: public replies only. The first entry
+ * is the default, so staff notes are internal unless they choose otherwise
+ * (forgetting to pick is then harmless).
+ */
+export function noteVisibilities(user, ticket) {
+  if (!canComment(user, ticket)) return [];
+  return isStaff(user) ? ["internal", "public"] : ["public"];
+}
+
+/** Returns null if this user may add a note with this visibility, otherwise the reason. */
+export function noteDenied(user, ticket, visibility) {
+  if (noteVisibilities(user, ticket).includes(visibility)) return null;
+  return "Only service desk staff can add internal notes.";
+}
+
+/** Internal notes are for staff; everything else on the timeline is shown to whoever can see the ticket. */
+export function canViewEvent(user, event) {
+  return event.visibility !== "internal" || isStaff(user);
 }
 
 function scopeIgnoringStatus(user, ticket) {
@@ -79,5 +106,6 @@ export function ticketPermissions(user, ticket) {
     assign: assignScope(user, ticket),
     changeStatus: canChangeStatus(user, ticket),
     comment: canComment(user, ticket),
+    noteVisibilities: noteVisibilities(user, ticket),
   };
 }

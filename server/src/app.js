@@ -9,7 +9,8 @@ import { createReports } from "./reports.js";
 import { createExports, EVENT_COLUMNS, TICKET_COLUMNS, toCsv } from "./exports.js";
 import { AuthError, createAuth, createLoginThrottle, readCookie, SESSION_COOKIE, SESSION_HOURS } from "./auth.js";
 import {
-  assignDenied, canViewReports, canViewTicket, isStaff, statusDenied, ticketPermissions,
+  assignDenied, canViewReports, canViewTicket, isStaff, NOTE_VISIBILITIES, noteDenied, noteVisibilities,
+  statusDenied, ticketPermissions,
 } from "./domain/permissions.js";
 
 export const CATEGORIES = ["Hardware", "Software", "Network", "Access", "Email", "Other"];
@@ -36,7 +37,11 @@ const statusSchema = z.object({
   status: z.enum(STATUSES),
   note: z.string().trim().min(1).max(2000).optional(),
 });
-const commentSchema = z.object({ note: z.string().trim().min(1).max(2000) });
+const commentSchema = z.object({
+  note: z.string().trim().min(1).max(2000),
+  // Optional: staff notes default to internal, requester notes are always public.
+  visibility: z.enum(NOTE_VISIBILITIES).optional(),
+});
 // Export date range: local dates (the desk's time zone), both optional and inclusive.
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "use YYYY-MM-DD")
   .refine((d) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().startsWith(d), "not a real date");
@@ -199,7 +204,8 @@ export function createApp({
   });
 
   app.get("/api/tickets/:id/history", (req, res) => {
-    res.json(tickets.history(visibleTicket(req).id));
+    // Requesters get their ticket's timeline without staff-only work notes.
+    res.json(tickets.history(visibleTicket(req).id, { includeInternal: isStaff(req.user) }));
   });
 
   app.patch("/api/tickets/:id/assignee", (req, res) => {
@@ -224,8 +230,10 @@ export function createApp({
 
   app.post("/api/tickets/:id/comments", (req, res) => {
     const ticket = visibleTicket(req);
-    const { note } = parse(commentSchema, req.body);
-    res.status(201).json(tickets.addComment(ticket.id, note, req.user.username));
+    const { note, visibility = noteVisibilities(req.user, ticket)[0] } = parse(commentSchema, req.body);
+    const denied = noteDenied(req.user, ticket, visibility);
+    if (denied) throw new AuthError(denied, 403);
+    res.status(201).json(tickets.addComment(ticket.id, note, req.user.username, visibility));
   });
 
   app.get("/api/reports/summary", requireUser, (req, res) => {

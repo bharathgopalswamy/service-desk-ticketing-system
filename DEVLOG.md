@@ -304,3 +304,53 @@ The Reports page answers a fixed set of questions. A support lead also wants tre
 4. Which data did you leave out of the export, and how would you answer "how many tickets did each requester raise?" without it?
 5. A ticket is raised at 21:30 Halifax time on 8 December. Which date does it get in the export, and why does that matter for a daily chart?
 6. How do you know the Power BI numbers will match the app's Reports page?
+
+---
+
+## 2026-12-15 — v0.4: internal notes vs public replies
+
+### Why
+Since sign-in arrived (v0.3 b), requesters can open their own tickets, and they could read **every** note on them, although the dashboard called staff notes "work notes". Real service desks keep two streams apart: what the customer is told, and what the team writes to each other (vendor case numbers, diagnosis, "waiting on Marcus"). This change separates them.
+
+### What was built
+
+| Area | What | File |
+|---|---|---|
+| Rules | `noteVisibilities()` (staff: internal + public, default internal; requester: public only), `noteDenied()`, `canViewEvent()`; sent in each ticket's `permissions.noteVisibilities` | `server/src/domain/permissions.js` |
+| Database | `ticket_events.visibility` (`'public'`/`'internal'`, `CHECK` constraint) | `server/src/db.js` |
+| Upgrade | `migrate()` step 3: existing notes stay public only if a requester account wrote them; all others become internal (no users table → all internal) | `server/src/db.js` |
+| API | `POST /comments` takes optional `visibility` (requester + internal → 403, unknown → 400); `GET /history` for a requester filters internal rows **in the SQL query** | `server/src/app.js`, `server/src/ticketRepository.js` |
+| Dashboard | Staff pick "Internal note" (default) or "Reply to requester"; buttons say which ("Add internal note" / "Send reply to requester"); internal notes highlighted with a "Staff only" badge; status buttons disabled while text is typed as an internal note, with the reason | `client/src/pages/TicketPage.jsx`, `client/src/api.js`, `client/src/styles.css` |
+| Demo data | Ticket 2 has an internal note with the IAM team's reference; ticket 5 has an internal note, an agent question to the requester and Taylor's answer | `server/src/seed.js` |
+| Tests | +16 (12 server, 4 client), +1 Playwright journey (agent → requester) | `server/tests/notes.test.js`, `client/tests/notes.test.jsx`, `e2e/notes.spec.js` |
+| Docs | README (feature, roles table, API, 2 screenshots), ARCHITECTURE (new section + diagram, data model, 2 decisions, testing) | |
+
+### Key concepts
+
+**Filter on the server, not in the browser.** Hiding internal notes with CSS or a React `if` would still send them to the requester's browser, where anyone can read them in the developer tools. The history query adds `AND visibility = 'public'` for a requester, so the text never leaves the database. A test checks the raw JSON a requester receives.
+
+**Safe defaults.** A staff note is internal unless the agent picks "Reply to requester". If someone forgets to choose, the result is a private note that can be repeated as a reply, not a private note shown to a customer.
+
+**The side door: status notes.** A resolution note or hold reason is shown to the requester (it explains what happened to their ticket). So text typed with "Internal note" selected could have leaked by clicking "Move to Resolved". The status buttons are disabled in that state, with a message saying why. The cost is one extra click when resolving.
+
+**Upgrading old data: when in doubt, hide.** Old notes have no visibility. A requester's own messages are safe to keep public; anything else might be a work note, so it becomes internal. Hiding something that could have been shown is a small inconvenience; showing something that should have been hidden can't be undone.
+
+**Defence in depth.** The rule is checked in three places: the domain function (unit tests), the API (403 / filtered query) and the database (`CHECK` refuses any other value).
+
+### Verified
+- `npm run lint` ✅ · `npm test` 147/147 (was 131) ✅ · `npm run build` ✅ · Playwright 9/9 in Chromium ✅
+- Screenshots from the production build with demo data: agent view (desktop and 390 px, no horizontal scroll), requester view; no console errors
+- Upgrade tested on a v0.3-shaped database (users table present) and a v0.2-shaped one (no users table); running it twice changes nothing
+
+### Limits (documented, not hidden)
+- A public reply doesn't count as the first response for the SLA; the first response is still the first move to In Progress. Counting the first public reply is a possible next step.
+- Internal notes still update the ticket's `updatedAt`, which the requester can see.
+- No notifications (email) for replies yet.
+
+### Practice questions
+1. Why filter internal notes in the SQL query instead of in the React component?
+2. Why are staff notes internal by default? What would go wrong with the opposite default?
+3. A resolution note is always shown to the requester. How does the UI stop an internal note leaking through a status change, and what does that cost?
+4. When upgrading, how did you decide which old notes to hide? Why is "when in doubt, hide" the right call here?
+5. Where is the rule enforced (UI, API, database), and why more than one place?
+6. How would you change the SLA so that the first public reply counts as the first response?

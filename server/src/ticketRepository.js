@@ -184,19 +184,32 @@ export function createTicketRepository(db, { now = () => new Date(), slaPolicy =
     return getById(id);
   }
 
-  function addComment(id, note, actor) {
+  /**
+   * Adds a note. `visibility` is "public" (a reply the requester sees) or
+   * "internal" (a work note for staff only); who may use which is decided
+   * in domain/permissions.js before this is called.
+   */
+  function addComment(id, note, actor, visibility = "public") {
     requireTicket(id);
     const timestamp = now().toISOString();
-    addEvent.run(id, "comment", null, null, note, actor, timestamp);
+    const { lastInsertRowid } = db.prepare(`
+      INSERT INTO ticket_events (ticket_id, type, from_value, to_value, note, actor, created_at, visibility)
+      VALUES (?, 'comment', NULL, NULL, ?, ?, ?, ?)`).run(id, note, actor, timestamp, visibility);
     db.prepare("UPDATE tickets SET updated_at = ? WHERE id = ?").run(timestamp, id);
-    return history(id).at(-1);
+    return history(id).find((e) => e.id === Number(lastInsertRowid));
   }
 
-  function history(id) {
+  /**
+   * The ticket's timeline, oldest first. With includeInternal: false (a
+   * requester asking) internal notes are left out by the query itself, so
+   * they never leave the database for someone who may not see them.
+   */
+  function history(id, { includeInternal = true } = {}) {
     requireTicket(id);
     return db
       .prepare(`SELECT id, type, from_value AS fromValue, to_value AS toValue, note, actor,
-                created_at AS createdAt FROM ticket_events WHERE ticket_id = ? ORDER BY id`)
+                created_at AS createdAt, visibility FROM ticket_events
+                WHERE ticket_id = ? ${includeInternal ? "" : "AND visibility = 'public'"} ORDER BY id`)
       .all(id)
       .map((row) => ({ ...row }));
   }
