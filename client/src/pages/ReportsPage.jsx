@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../api.js";
+import { api, exportUrl } from "../api.js";
 
 function Stat({ label, value, hint }) {
   return (
@@ -29,6 +29,49 @@ function BarChart({ title, data, order }) {
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+/**
+ * Download links for the CSV exports. Plain links (not fetch): the browser
+ * sends the session cookie and saves the file the server names.
+ */
+export function ExportCard() {
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const backwards = from && to && from > to;
+  const range = { from, to };
+
+  return (
+    <div className="card export-card">
+      <h2>Export data</h2>
+      <p className="muted small">
+        CSV files for Power BI or Excel. One row per ticket with its SLA results, and one row per audit event;
+        they join on <code>ticket_id</code>. No email addresses, descriptions or comment text are included.
+      </p>
+      <div className="filters">
+        <label>
+          Raised from
+          <input type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} />
+        </label>
+        <label>
+          Raised to
+          <input type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} />
+        </label>
+      </div>
+      {backwards ? (
+        <p role="alert" className="error">"Raised from" must be on or before "Raised to".</p>
+      ) : (
+        <div className="button-row">
+          <a className="button primary" href={exportUrl("tickets", range)} download>Tickets (CSV)</a>
+          <a className="button" href={exportUrl("ticket-events", range)} download>Ticket events (CSV)</a>
+        </div>
+      )}
+      <p className="muted small">
+        {from || to ? "Tickets raised in the chosen dates (desk time, Halifax)." : "All tickets."} Times in the
+        files are UTC; <code>created_date_local</code> is the desk's local date.
+      </p>
     </div>
   );
 }
@@ -75,6 +118,8 @@ export function ReportsPage() {
         />
         <BarChart title="By category" data={summary.byCategory} />
       </div>
+
+      <ExportCard />
     </section>
   );
 }

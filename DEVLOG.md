@@ -253,3 +253,54 @@ Until now every SLA ran 24 hours a day. A P3 raised at 16:30 on a Friday had a 2
 4. Why does each ticket remember its calendar? What would happen to open tickets if you didn't?
 5. A ticket goes on hold Friday 16:00 and comes off Monday 09:00. How far does the deadline move, and why is that fair?
 6. Why do the server and the dashboard share one calendar file, and how does the dashboard get the holiday list?
+
+---
+
+## 2026-12-11 — v0.4 (a): CSV export for Power BI / Excel
+
+### Why
+The Reports page answers a fixed set of questions. A support lead also wants trends by week, breaches by category, workload per agent and reopen rates, and in most organisations those live in Power BI or Excel, not in the ticketing tool. This is the first v0.4 item, and it also feeds the planned IT Operations Analytics project.
+
+### What changed
+
+| Area | What | Files |
+|---|---|---|
+| Export logic | Two tables: tickets (25 columns, SLA results worked out) and ticket events (9 columns); `csvCell`/`toCsv` (RFC 4180, formula-safe); `responseSlaStatus`, `resolutionSlaStatus`; local dates via `Intl`; date-range filter; requester actions not named | `server/src/exports.js` |
+| API | `GET /api/exports/tickets.csv` and `/api/exports/ticket-events.csv`, staff only, optional `from`/`to` (validated real dates, not backwards), `Content-Disposition` file names, UTF-8 BOM, `Cache-Control: no-store`, `X-Row-Count` | `server/src/app.js` |
+| Dashboard | "Export data" card on the Reports page: date pickers, two download links, message for a backwards range | `client/src/pages/ReportsPage.jsx`, `client/src/api.js`, `client/src/styles.css` |
+| Power BI guide | Column dictionary, Power Query types, date table, relationships, 10 DAX measures, suggested visuals, Excel steps | `docs/POWER_BI.md` |
+| Tests | +28 (24 server, 4 client) and 2 Playwright tests | `server/tests/exports.test.js`, `client/tests/exports.test.jsx`, `e2e/exports.spec.js` |
+| CI | Docker smoke test downloads the tickets CSV as the demo lead | `.github/workflows/ci.yml` |
+| Docs | README (feature, API rows, screenshot), ARCHITECTURE (new section + diagram, 2 decisions, testing) | |
+
+### Key concepts
+
+**Why precompute SLA results in the export.** The breach rule isn't simple any more: On Hold freezes the clock, P2–P4 count business hours, and a hold that starts after the deadline can't hide a breach. If the export only gave raw timestamps, every BI author would have to rewrite that in DAX and would probably get it slightly wrong. So the export calls the same `isResolutionBreached()` the API uses and writes the answer (`resolution_sla`, `is_breached`). Tests compare the export with the Reports page: breaches, open, on hold, hours on hold, compliance, average resolution and counts by priority/status must match, both right after seeding and a week later when tickets have breached.
+
+**Fact table and detail table.** Power BI works best with a "star": a table of things you count (tickets), tables that describe them (dates), and detail rows (events) linked by a key. `ticket_id` is that key. The events file only contains events of the exported tickets, so the relationship has no orphans.
+
+**CSV injection.** Excel runs a cell that starts with `=` as a formula. A requester could title a ticket `=HYPERLINK("http://evil…","Click")`, and the lead who opens the export would get a live link. Text starting with `= + - @`, tab or CR gets a leading apostrophe, which spreadsheets show as plain text. Real numbers (like `-3`) aren't text, so they're left alone.
+
+**Data minimisation.** Exported files get emailed and copied to shared drives, where the app can't check who reads them. A report needs counts and times, so the export leaves out emails, descriptions, note text and requester names. Staff usernames stay, because workload reports need them.
+
+**Local dates.** Timestamps stay UTC (no ambiguity), but `created_date_local` and the date filter use Halifax time. Otherwise a ticket raised at 21:30 on Tuesday would land on Wednesday in a daily chart.
+
+**Download with a plain link.** The browser sends the session cookie with an `<a href download>` link and saves the file under the server's `Content-Disposition` name, so no JavaScript has to build a file.
+
+### Verified
+- `npm run lint` ✅ · `npm test` 159/159 (was 131) ✅ · `npm run build` ✅ · Playwright 10/10 in Chromium ✅
+- Production build with demo data: both files downloaded as the demo lead; read with pandas (`encoding="utf-8-sig"`): ids and flags parse as integers, hours as decimals, timestamps as UTC date-times; 8 tickets / 39 events, no orphan events; compliance 100 %, average resolution 19.67 h, 0 breaches, 5 open, all equal to `/api/reports/summary`; no console errors; no horizontal scroll at 390 px
+- Not verified here: Power BI Desktop itself (not available in this environment). The DAX in `docs/POWER_BI.md` is written against the columns; the definitions match the tested figures
+
+### Limits (documented, not hidden)
+- `resolution_sla` for open tickets is a snapshot at export time.
+- No scheduled refresh: Power BI would need to reach a hosted database (part of the PostgreSQL option).
+- No `.pbix` file in the repo.
+
+### Practice questions
+1. Why does the export include `resolution_sla` and `is_breached` instead of letting Power BI work them out from the timestamps?
+2. What is CSV (formula) injection, and why doesn't `-3` get an apostrophe while `-cmd` does?
+3. Why two files joined on `ticket_id` instead of one wide file? What would go wrong with a date filter if the events file were filtered by event date?
+4. Which data did you leave out of the export, and how would you answer "how many tickets did each requester raise?" without it?
+5. A ticket is raised at 21:30 Halifax time on 8 December. Which date does it get in the export, and why does that matter for a daily chart?
+6. How do you know the Power BI numbers will match the app's Reports page?

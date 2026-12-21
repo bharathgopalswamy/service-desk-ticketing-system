@@ -56,5 +56,12 @@ export const api = {
   summary: () => request("/reports/summary"),
 };
 
+/** Link to a CSV export ("tickets" or "ticket-events"), with an optional local date range. */
+export function exportUrl(name, { from, to } = {}) {
+  const params = new URLSearchParams(Object.entries({ from, to }).filter(([, value]) => value));
+  const query = params.toString();
+  return `/api/exports/${name}.csv${query ? `?${query}` : ""}`;
+}
+
 export const ROLE_LABELS = { requester: "Requester", agent: "Agent", lead: "Team lead" };
 export const isStaff = (user) => user?.role === "agent" || user?.role === "lead";

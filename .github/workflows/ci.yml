@@ -59,5 +59,7 @@ jobs:
           curl -sf -c jar -H 'Content-Type: application/json' \
             -d '{"username":"team.lead","password":"demo1234"}' localhost:4000/api/auth/login
           curl -sf -b jar localhost:4000/api/reports/summary
+          # CSV export for Power BI: staff only, header row first.
+          curl -sf -b jar localhost:4000/api/exports/tickets.csv | head -c 40 | grep -q 'ticket_id,title,category'
           # The shared SLA calendar code is in the image (business hours published).
           curl -sf localhost:4000/api/meta | grep -q '"timeZone":"America/Halifax"'

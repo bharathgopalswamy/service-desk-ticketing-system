@@ -13,7 +13,7 @@ flowchart LR
     S[Session lookup + CSRF check<br/>app.js · auth.js]
     R[Routes + Zod validation<br/>permission checks<br/>app.js]
     TR[Ticket repository<br/>ticketRepository.js]
-    RP[Reports<br/>reports.js]
+    RP[Reports + CSV exports<br/>reports.js · exports.js]
     D[Domain rules<br/>sla.js · workflow.js · permissions.js]
   end
   DB[(SQLite<br/>tickets · ticket_events<br/>users · sessions)]
@@ -37,7 +37,7 @@ In development, Vite serves the dashboard on port 5173 and proxies `/api` to the
 |---|---|---|
 | Domain | `server/src/domain/sla.js`, `workflow.js`, `permissions.js` | Priority matrix, SLA targets, breach logic, allowed status transitions, who may do what. Pure functions. |
 | Auth | `server/src/auth.js` | Password hashing (scrypt), users, sessions, sign-in throttle, cookie parsing. |
-| Data access | `server/src/ticketRepository.js`, `reports.js`, `db.js` | All SQL. Parameterised queries only. Writes an audit event for every change. |
+| Data access | `server/src/ticketRepository.js`, `reports.js`, `exports.js`, `db.js` | All SQL. Parameterised queries only. Writes an audit event for every change. |
 | HTTP | `server/src/app.js` | Session lookup, CSRF check, routes, Zod validation, permission checks, error handling (`TicketError` / `AuthError` → status code, everything else → generic 500). |
 | UI | `client/src/` | Sign-in page and pages for queue, ticket detail, new ticket and reports. `api.js` wraps fetch and reports an ended session; `sla.js` computes countdown state. The pages show actions from each ticket's `permissions`. |
 
@@ -185,6 +185,28 @@ flowchart LR
 - **On Hold on business hours.** When a hold ends, `resumeSla()` measures the hold in the ticket's calendar (`heldSlaMs`) and moves the deadline by that much SLA time. `sla_paused_ms` still records the clock time on hold, which is what a person would call "time on hold".
 - **Dashboard.** `GET /api/meta` publishes the targets, the calendars and which priority uses which. `App` loads it with the session and shares it through a React context. Time *left* is SLA time; lateness ("breached 2 h ago") is clock time since the deadline, so it matches the timestamps on the page. Long business-hours countdowns are shown in hours ("66h 50m"), because "2d 18h" would read as calendar days.
 
+## CSV exports for Power BI / Excel
+
+The Reports page answers a fixed set of questions. For anything else (trends by week, breaches by category, workload per agent) staff download two CSV files and model them in Power BI or Excel. [POWER_BI.md](POWER_BI.md) is the user guide: columns, data model, DAX measures.
+
+```mermaid
+flowchart LR
+  U[Reports page<br/>Export data card] -- "GET /api/exports/tickets.csv?from=&to=" --> G[staff check +<br/>Zod date validation]
+  G --> X[exports.js]
+  X -- "SELECT * FROM tickets" --> DB[(SQLite)]
+  X -- "same rules as the API:<br/>isResolutionBreached, SLA_TARGETS" --> D[domain/sla.js]
+  X --> C["toCsv(): RFC 4180,<br/>formula-safe cells, BOM"]
+  C --> F[service-desk-tickets.csv<br/>service-desk-ticket-events.csv]
+  F --> P[Power BI / Excel<br/>Tickets 1 → * Events on ticket_id]
+```
+
+- **Two flat tables, not one wide one.** `tickets` (one row per ticket) and `ticket events` (one row per audit event) join on `ticket_id`, which is how Power BI wants a fact table and its detail. The events file contains the events of the tickets in the tickets file, so a date range never leaves orphan rows.
+- **The SLA results are worked out in the export, by the app's own functions.** `resolution_sla` / `is_breached` come from `isResolutionBreached()`, the same function behind the API, the dashboard countdown and (as SQL) the Reports page. A BI author doesn't have to re-implement the On Hold or business-hours rules in DAX, and the tests check that breaches, open tickets, compliance, average resolution time and counts by priority/status in the export match `reports.summary()` (right after seeding, and a week later when demo tickets have breached).
+- **Local dates.** Timestamps stay UTC, but `created_date_local` is the desk's date (America/Halifax via `Intl`), and the `from`/`to` filter uses it, so a ticket raised at 21:30 on Tuesday is a Tuesday ticket, not a Wednesday one.
+- **Data minimisation.** No requester emails, descriptions or note text; requester actions are counted as `actor_role = requester` without a name. Staff usernames stay, because workload reports need them.
+- **Safe CSV.** RFC 4180 quoting, CRLF, a UTF-8 byte-order mark for Excel, and a leading `'` on text starting with `= + - @`, tab or CR (CSV/formula injection). `Cache-Control: no-store`, and `X-Row-Count` for scripts.
+- **Download by link.** The dashboard uses plain `<a href download>` links, so the browser sends the session cookie and saves the file under the name the server gives (`Content-Disposition`); no blob handling in JavaScript.
+
 ## Key decisions
 
 | Decision | Why | Trade-off / next step |
@@ -199,7 +221,9 @@ flowchart LR
 | Append-only audit table | Who-did-what-when is required for escalations and SLA reviews | Grows over time; would need archiving at scale |
 | SQLite via built-in `node:sqlite` | Zero setup for reviewers; real SQL for reporting | Single-writer; PostgreSQL is the next step for multi-user deployments |
 | Injected clock (`now()`) | Tests can simulate hours passing in milliseconds | Slightly more plumbing in the repository |
-| No chart library | The report only needs bar charts of counts; keeps the bundle small | Richer analytics would justify a library or Power BI export |
+| No chart library | The report only needs bar charts of counts; keeps the bundle small | Richer analytics go through the CSV export into Power BI |
+| CSV export with SLA results precomputed by the app (not raw tables + DAX rules) | BI numbers can't drift from the app's own rules; the tests reconcile them with the Reports page | `resolution_sla` for open tickets is a snapshot at export time; a scheduled refresh would need a hosted database (PostgreSQL option) |
+| Export leaves out emails, descriptions, notes and requester names | A report needs counts and times; exported files get copied and emailed | Can't build a "tickets per requester" chart; the ticket id links back to the app, where access is checked |
 | Server-side sessions in an HttpOnly cookie (not a JWT in local storage) | Sign-out and deactivation take effect immediately; scripts can't read the token | One database lookup per request (cheap with the primary key); a shared session store would be needed for several servers |
 | scrypt from `node:crypto`, no auth library | No extra dependencies; memory-hard hashing; easy to explain | No password reset or MFA yet; a real deployment would use the organisation's single sign-on (SAML/OIDC) |
 | Permissions as pure functions sent with each ticket | One source of truth for the API and the UI; every rule unit-tested | The UI still needs a page reload to see permission changes made by someone else |
@@ -214,7 +238,8 @@ flowchart LR
 - **API tests (Supertest)** — full ticket lifecycle against an in-memory database with a controllable clock, validation errors, 404/409 paths, report numbers.
 - **Auth tests** — hashing and salts, cookie flags (HttpOnly, SameSite, Secure behind HTTPS), same answer for wrong user and wrong password, token stored only as a hash, lock-out after 5 failures and release after 15 minutes, sign-out, 8-hour expiry, deactivated users, cross-site requests blocked, every protected endpoint answers 401 without a sign-in (`server/tests/auth.test.js`).
 - **Role tests** — the permission rules as pure functions, then through the API: requesters limited to their own tickets (404 for others), agents only self-assign and only work their own tickets, leads reassign, assignees must be active staff (`server/tests/roles.test.js`). The older API and SLA tests sign in as a lead or agent through a shared helper (`server/tests/helpers.js`).
+- **Export tests** — CSV quoting and formula protection (read back with a small RFC 4180 parser), every SLA status, local dates across daylight saving, requesters not named, the export reconciling with the Reports page on demo data, staff-only access, date-range filtering and file names, invalid ranges refused, reopen counts (`server/tests/exports.test.js`). Client tests cover the export links and the backwards-range message.
 - **Seed test** — demo data follows the same workflow rules as real use.
 - **Component tests (React Testing Library)** — queue rendering and filtering, only-allowed actions on the ticket page, resolution note requirement, live priority preview on the create form; sign-in (demo button, wrong password, session ended), navigation per role, and the ticket page for a requester, an agent on someone else's ticket, an agent taking a ticket and a lead assigning from the staff list. `fetch` is mocked.
-- **Browser tests (Playwright)** — the real server with demo data in Chromium: each role's main journey, the API refusing what the UI hides, and no horizontal scrolling at 390 px. Any console error fails a test (`e2e/`).
+- **Browser tests (Playwright)** — the real server with demo data in Chromium: each role's main journey, the API refusing what the UI hides, downloading both CSV exports from the Reports page (row count matches the report), and no horizontal scrolling at 390 px. Any console error fails a test (`e2e/`).
 - **CI** — lint, tests and build on every push/PR; the browser tests; then a Docker build and a container smoke test that signs in with a demo account.
