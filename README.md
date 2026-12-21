@@ -7,7 +7,7 @@
 
 An IT service desk backend modelled on how internal support teams handle incidents: tickets get a priority from **impact × urgency**, carry **SLA deadlines**, move through a controlled **status workflow**, and keep a full **audit trail**. A reporting endpoint gives the numbers a support lead reviews each week.
 
-> Status: **v0.4 in progress** — v0.3 done (SLA pause while On Hold, sign-in with requester / agent / team lead roles, business-hours SLA); internal notes vs public replies added. REST API, React dashboard, demo data, 147 automated tests + 9 browser tests, Docker. Portfolio project with fictional data.
+> Status: **v0.4 in progress** — v0.3 done (SLA pause on hold, sign-in and roles, business-hours SLA clock); CSV export for Power BI / Excel ✅, internal notes vs public replies ✅, knowledge base next. REST API, React dashboard, demo data, 175 automated tests + 11 browser tests, Docker. Portfolio project with fictional data.
 
 ![Ticket queue](docs/screenshots/queue.png)
 
@@ -41,6 +41,10 @@ It demonstrates the day-to-day logic of IT support and application support work 
 |---|---|
 | ![Internal note and reply](docs/screenshots/ticket-internal-note.png) | ![Requester sees replies only](docs/screenshots/requester-replies.png) |
 
+| Reports page: CSV exports for Power BI / Excel, with an optional date range | |
+|---|---|
+| ![Export data card](docs/screenshots/reports-export.png) | See [docs/POWER_BI.md](docs/POWER_BI.md) for the data model and DAX measures |
+
 | Phone (390 px): sidebar becomes a top bar, queue scrolls inside its box | New ticket (staff raise tickets for someone else) |
 |---|---|
 | <img src="docs/screenshots/mobile-queue.png" alt="Queue on a phone" width="300"> | ![New ticket](docs/screenshots/new-ticket.png) |
@@ -57,6 +61,7 @@ It demonstrates the day-to-day logic of IT support and application support work 
 - **Internal notes vs public replies** — staff choose per note: an *internal note* (staff only, the default, highlighted "Staff only" in the timeline) or a *reply to requester*. Requesters can only write replies and never receive internal notes: the history query leaves them out for a requester, so the text never reaches their browser. Resolution notes and hold reasons are shown to the requester, so status buttons are disabled while text is typed as an internal note. Upgrading an older database makes existing staff notes internal ("when in doubt, hide")
 - **Audit trail** — every creation, assignment, status change and comment is recorded with actor and time
 - **Reporting** — totals, open and on-hold tickets, SLA breaches (on-hold tickets judged at the moment the hold started), total time on hold, SLA compliance %, average resolution time, and counts by status, priority and category, all in SQL
+- **CSV export for Power BI / Excel** — two files that join on `ticket_id`: one row per ticket with every SLA result already worked out (response Met/Missed/Pending, resolution Met/Breached/On track/Paused, resolution hours, hours on hold, reopen count), and one row per audit event. Optional date range by the desk's local date. The SLA columns use the same functions as the API, so the export reconciles with the Reports page (checked by tests). No email addresses, descriptions or comment text are exported, requesters aren't named, and cells that look like spreadsheet formulas are neutralised. [docs/POWER_BI.md](docs/POWER_BI.md) has the column guide, data model and DAX measures
 - **Input validation** with Zod; parameterised SQL queries only
 - **Dashboard (React)** — sign-in page, queue sorted by priority with a live SLA countdown (on track / at risk / breached / paused), ticket detail with audit trail and only the allowed actions, create form with a live priority preview, a reports page, and an "Assigned to me" filter. Works at phone width (390 px) with no sideways page scroll
 
@@ -115,7 +120,7 @@ docker compose up --build
 npm install
 npm run seed       # optional: load demo tickets and demo accounts (password demo1234)
 npm run dev        # API on :4000, dashboard on http://localhost:5173
-npm test           # 147 tests (server + client)
+npm test           # 175 tests (server + client)
 npm run test:e2e   # 9 browser tests (Playwright, Chromium); see e2e/README.md
 npm run lint
 ```
@@ -145,8 +150,10 @@ npm run create-user -- --username sam.o --name "Sam Okafor" --email sam@example.
 | PATCH | `/api/tickets/:id/status` | Change status (assigned agent or lead; `note` required for Resolved and On Hold; On Hold pauses the resolution SLA) |
 | POST | `/api/tickets/:id/comments` | Add a note `{ note, visibility? }`: `internal` (staff only; the default for staff) or `public` (a reply; always for requesters, `internal` → 403) |
 | GET | `/api/reports/summary` | SLA and volume report (staff) |
+| GET | `/api/exports/tickets.csv?from=&to=` | Tickets with SLA results as CSV (staff); `from`/`to` are optional local dates `YYYY-MM-DD` |
+| GET | `/api/exports/ticket-events.csv?from=&to=` | Audit events of those tickets as CSV (staff) |
 
-Everything under `/api/tickets`, `/api/agents` and `/api/reports` needs a sign-in (401 otherwise). Not allowed → 403 with the reason; someone else's ticket → 404.
+Everything under `/api/tickets`, `/api/agents`, `/api/reports` and `/api/exports` needs a sign-in (401 otherwise). Not allowed → 403 with the reason; someone else's ticket → 404.
 
 Example (with the demo data loaded):
 
@@ -183,6 +190,7 @@ server/
 │   ├── db.js                # Schema + upgrade of older databases
 │   ├── ticketRepository.js  # Ticket queries + rules + audit events
 │   ├── reports.js           # Reporting SQL
+│   ├── exports.js           # CSV exports for Power BI / Excel
 │   ├── seed.js              # Fictional demo data
 │   ├── app.js               # Routes, validation, errors, static files
 │   └── index.js             # Entry point
@@ -197,7 +205,7 @@ e2e/                         # Playwright browser tests (see e2e/README.md)
 - [x] v0.1 — API, SLA rules, workflow, audit trail, reporting
 - [x] v0.2 — React agent dashboard, demo data, Docker, architecture docs
 - [x] v0.3 — SLA clock pauses while On Hold · sign-in and roles (requester / agent / lead) · business-hours SLA clock
-- [ ] v0.4 — Internal notes vs public replies ✅ · CSV export and a Power BI report · knowledge-base articles linked to resolutions · PostgreSQL option
+- [ ] v0.4 — CSV export + documented Power BI model ✅ · internal notes vs public replies ✅ · knowledge-base articles linked to resolutions · PostgreSQL option
 
 ## Development log
 

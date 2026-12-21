@@ -44,6 +44,9 @@ select, input, textarea { font: inherit; padding: .45rem .6rem; border: 1px soli
 button { font: inherit; padding: .45rem .9rem; border: 1px solid var(--border); border-radius: 6px; background: #fff; cursor: pointer; }
 button:disabled { opacity: .5; cursor: not-allowed; }
 button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+a.button { display: inline-block; font: inherit; padding: .45rem .9rem; border: 1px solid var(--border); border-radius: 6px; background: #fff; color: var(--text); text-decoration: none; }
+a.button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.export-card code { font-size: .85em; }
 button.link { border: none; background: none; color: var(--accent); padding: 0; text-align: left; }
 table.queue { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
 .queue th, .queue td { padding: .6rem .75rem; border-bottom: 1px solid var(--border); text-align: left; font-size: .9rem; }
