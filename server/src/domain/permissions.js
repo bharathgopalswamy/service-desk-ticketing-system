@@ -107,5 +107,41 @@ export function ticketPermissions(user, ticket) {
     changeStatus: canChangeStatus(user, ticket),
     comment: canComment(user, ticket),
     noteVisibilities: noteVisibilities(user, ticket),
+    linkArticles: canLinkArticles(user, ticket),
   };
+}
+
+// ---- Knowledge base -----------------------------------------------------------
+//
+// Articles are written by staff. Each one is either for everyone ("public":
+// requesters can read it and see it suggested while raising a ticket) or for
+// staff only ("internal": e.g. steps that need admin rights). New articles
+// are internal unless the author chooses otherwise, like internal notes.
+// Team leads archive articles that are out of date; archived articles stay
+// on the tickets they were linked to but are no longer suggested.
+
+export const ARTICLE_AUDIENCES = ["internal", "public"];
+export const ARTICLE_STATUSES = ["published", "archived"];
+
+export function canViewArticle(user, article) {
+  if (!user || !article) return false;
+  if (isStaff(user)) return true;
+  return article.audience === "public" && article.status === "published";
+}
+
+export function canEditArticle(user) {
+  return isStaff(user);
+}
+
+export function canArchiveArticle(user) {
+  return user?.role === "lead";
+}
+
+/** Staff link articles to any ticket that isn't Closed (closed tickets can't be changed). */
+export function canLinkArticles(user, ticket) {
+  return isStaff(user) && !!ticket && ticket.status !== "Closed";
+}
+
+export function articlePermissions(user) {
+  return { edit: canEditArticle(user), archive: canArchiveArticle(user) };
 }

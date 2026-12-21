@@ -1,6 +1,7 @@
 import { openDatabase } from "./db.js";
 import { createTicketRepository } from "./ticketRepository.js";
 import { createAuth } from "./auth.js";
+import { createKnowledgeRepository } from "./knowledgeRepository.js";
 
 /** Shared password for the fictional demo accounts (shown on the sign-in page in demo mode). */
 export const DEMO_PASSWORD = "demo1234";
@@ -90,6 +91,93 @@ const DEMO_TICKETS = [
   },
 ];
 
+/**
+ * Demo knowledge base: fictional how-to articles. `linkedTo` names demo
+ * tickets (by title) the article was used on; `source` is the ticket it was
+ * written from. One article is archived to show what that looks like.
+ */
+export const DEMO_ARTICLES = [
+  {
+    title: "Laptop can't see or join the office Wi-Fi",
+    category: "Network", audience: "public", author: "priya.n", daysAgo: 60,
+    symptoms: "The office wireless network is missing from the list, or the laptop connects and then drops. Other people nearby are online.",
+    resolution: "1. Turn Wi-Fi off and on again, or switch flight mode on and off.\n2. Forget the office network and join it again with your campus username and password.\n3. Restart the laptop.\n4. Still not working? Raise a ticket with the room number and the time it started. If nobody on your floor can connect, choose High impact.",
+  },
+  {
+    title: "Excel crashes when opening a macro-enabled workbook",
+    category: "Software", audience: "internal", author: "priya.n", daysAgo: 0.6,
+    source: "Excel crashes when opening the monthly enrolment report",
+    linkedTo: ["Excel crashes when opening the monthly enrolment report"],
+    symptoms: "Excel closes or stops responding as soon as a .xlsm workbook opens, on some machines but not others.",
+    resolution: "1. Start Excel in safe mode (hold Ctrl while opening it). If the workbook opens, an add-in is the cause.\n2. File > Options > Add-ins > COM Add-ins: untick add-ins one at a time to find the conflicting one.\n3. Run an Office Quick Repair from Apps & features.\n4. Note the add-in name in the ticket so the desktop team can remove it from the image.",
+  },
+  {
+    title: "Shared mailbox rejects email from outside the university",
+    category: "Email", audience: "internal", author: "marcus.l", daysAgo: 0.1,
+    source: "Shared admissions mailbox not receiving external email",
+    linkedTo: ["Shared admissions mailbox not receiving external email"],
+    symptoms: "External senders get a bounce-back when they email a shared mailbox; email from staff arrives normally.",
+    resolution: "1. Ask the requester to forward a bounce-back message: it names the rule that rejected the email.\n2. Run a message trace for one external sender in the mail admin centre.\n3. Check the transport (mail-flow) rules that apply to the mailbox, especially rules that block auto-forwarding or external senders.\n4. Correct the rule scope, send a test message from an outside account, and record the rule name in the ticket.",
+  },
+  {
+    title: "Request access to a shared drive folder",
+    category: "Access", audience: "public", author: "jordan.k", daysAgo: 45,
+    linkedTo: ["Shared drive permission for new project folder"],
+    symptoms: "You need to open or save files in a shared drive folder and get 'access denied', or you can't see the folder.",
+    resolution: "Raise a ticket with:\n- the full folder path (for example S:\\Planning\\2027)\n- read only or read/write\n- the names of everyone who needs access\n- your manager's approval (reply-all to their email is fine).\nAccess is granted to a group, not to individuals, so future team members can be added quickly.",
+  },
+  {
+    title: "Printer jams again and again",
+    category: "Hardware", audience: "public", author: "jordan.k", daysAgo: 30,
+    symptoms: "A printer jams every few pages or shows a paper jam when no paper is stuck.",
+    resolution: "1. Open every tray and door and remove any torn paper.\n2. Load paper from a new pack, fanned, below the fill line.\n3. Use the paper type the tray is set for (not card or labels in the main tray).\n4. If it still jams, raise a ticket with the printer's asset tag: worn rollers need a technician.",
+  },
+  {
+    title: "New account says 'user not provisioned'",
+    category: "Access", audience: "internal", author: "marcus.l", daysAgo: 20,
+    symptoms: "A new staff member's sign-in fails with 'user not provisioned' even though the account exists.",
+    resolution: "1. Check the account in the identity system: it needs a role mapping for each application.\n2. If the mapping is missing, raise it with the IAM team and put the ticket On Hold with their reference.\n3. When IAM confirms, ask the user to sign out everywhere and sign in again.",
+  },
+  {
+    title: "Install the old VPN client (version 3)",
+    category: "Network", audience: "public", author: "priya.n", daysAgo: 400, archived: true,
+    symptoms: "Working from home and the VPN client asks you to install version 3.",
+    resolution: "Replaced by the new remote access service. Kept for old tickets that link to it.",
+  },
+];
+
+/**
+ * Loads the demo articles and links them to demo tickets that exist (matched
+ * by title). Separate from seed(), so a demo database created before the
+ * knowledge base existed gets articles too. Returns how many were created.
+ */
+export function seedKnowledge(db, { now = new Date() } = {}) {
+  let clock = now;
+  const kb = createKnowledgeRepository(db, { now: () => clock });
+  const ticketFor = (title) =>
+    db.prepare("SELECT id, status, assignee, updated_at AS updatedAt FROM tickets WHERE title = ? ORDER BY id LIMIT 1").get(title);
+
+  for (const a of DEMO_ARTICLES) {
+    const writtenAt = new Date(now.getTime() - a.daysAgo * 24 * 3600_000);
+    clock = writtenAt;
+    const source = a.source ? ticketFor(a.source) : null;
+    const article = kb.create({ ...a, sourceTicketId: source?.id }, a.author);
+    for (const title of a.linkedTo ?? []) {
+      const ticket = ticketFor(title);
+      if (!ticket || ticket.id === source?.id || ticket.status === "Closed") continue;
+      // Linked by the ticket's agent, shortly after its last change (never in the future).
+      const linkAt = Math.max(writtenAt.getTime(), Date.parse(ticket.updatedAt) + 10 * 60_000);
+      clock = new Date(Math.min(now.getTime(), linkAt));
+      kb.link(ticket.id, article.id, ticket.assignee ?? a.author);
+    }
+    if (a.archived) {
+      clock = new Date(now.getTime() - 30 * 24 * 3600_000);
+      kb.setStatus(article.id, "archived", "team.lead");
+    }
+  }
+  return DEMO_ARTICLES.length;
+}
+
 /** Creates the demo accounts (async: passwords are hashed). Returns how many. */
 export async function seedUsers(db, { cost } = {}) {
   const auth = createAuth(db);
@@ -131,6 +219,6 @@ export function seed(db, { now = new Date() } = {}) {
 // Run directly: `npm run seed`
 if (import.meta.url === `file://${process.argv[1]}`) {
   const db = openDatabase(process.env.DATABASE_FILE || "service-desk.db");
-  db.exec("DELETE FROM ticket_events; DELETE FROM tickets; DELETE FROM sessions; DELETE FROM users;");
-  console.log(`Seeded ${seed(db)} demo tickets and ${await seedUsers(db)} demo accounts (password ${DEMO_PASSWORD}).`);
+  db.exec("DELETE FROM ticket_articles; DELETE FROM kb_articles; DELETE FROM ticket_events; DELETE FROM tickets; DELETE FROM sessions; DELETE FROM users;");
+  console.log(`Seeded ${seed(db)} demo tickets, ${seedKnowledge(db)} knowledge articles and ${await seedUsers(db)} demo accounts (password ${DEMO_PASSWORD}).`);
 }

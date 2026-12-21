@@ -55,6 +55,28 @@ export const api = {
   addComment: (id, note, visibility) =>
     request(`/tickets/${id}/comments`, { method: "POST", body: JSON.stringify({ note, visibility }) }),
   summary: () => request("/reports/summary"),
+
+  // Knowledge base
+  searchArticles: ({ q, category, limit } = {}) => {
+    const params = new URLSearchParams(Object.entries({ q, category, limit }).filter(([, value]) => value));
+    const query = params.toString();
+    return request(`/kb/articles${query ? `?${query}` : ""}`);
+  },
+  // Articles that match a ticket still being written (title, description, category).
+  suggestForDraft: ({ title, description, category } = {}) => {
+    const params = new URLSearchParams(Object.entries({ title, description, category }).filter(([, value]) => value));
+    return request(`/kb/suggestions?${params}`);
+  },
+  getArticle: (id) => request(`/kb/articles/${id}`),
+  createArticle: (data) => request("/kb/articles", { method: "POST", body: JSON.stringify(data) }),
+  updateArticle: (id, data) => request(`/kb/articles/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
+  setArticleStatus: (id, status) =>
+    request(`/kb/articles/${id}/status`, { method: "PATCH", body: JSON.stringify({ status }) }),
+  ticketArticles: (id) => request(`/tickets/${id}/articles`),
+  suggestedArticles: (id) => request(`/tickets/${id}/suggested-articles`),
+  linkArticle: (id, articleId) =>
+    request(`/tickets/${id}/articles`, { method: "POST", body: JSON.stringify({ articleId }) }),
+  unlinkArticle: (id, articleId) => request(`/tickets/${id}/articles/${articleId}`, { method: "DELETE" }),
 };
 
 /** Link to a CSV export ("tickets" or "ticket-events"), with an optional local date range. */

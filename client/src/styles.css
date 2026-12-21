@@ -101,6 +101,32 @@ h1 { overflow-wrap: anywhere; }
 .bar-track { background: #eef0f3; border-radius: 4px; height: 12px; overflow: hidden; }
 .bar-fill { display: block; height: 100%; background: var(--accent); }
 .bar-value { text-align: right; font-weight: 600; }
+h3 { font-size: .9rem; margin: 1rem 0 .5rem; }
+/* Knowledge base */
+.kb-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; }
+.filters .grow { flex: 1 1 16rem; }
+.filters .grow input { width: 100%; }
+.article-list { list-style: none; padding: 0; margin: 0; }
+.article-list li { display: flex; flex-direction: column; gap: .25rem; }
+.article-list li p { margin: 0; }
+.article-list li.archived { opacity: .7; }
+.article-title { font-weight: 600; font-size: 1rem; }
+.pre-line { white-space: pre-line; overflow-wrap: anywhere; }
+.article-body h2:not(:first-child) { margin-top: 1rem; }
+.kb-actions { margin-top: 1rem; }
+.badge-public { background: var(--accent-soft); color: var(--accent); }
+.badge-archived { background: #f2f4f7; color: var(--muted); }
+.kb-card input[type="search"] { width: 100%; margin-top: .25rem; }
+.kb-card label { display: block; font-size: .85rem; color: var(--muted); margin-top: 1rem; }
+.kb-links { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: .5rem; }
+.kb-links li { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; overflow-wrap: anywhere; }
+.kb-links li button { padding: .2rem .6rem; }
+.kb-write { margin: 1rem 0 0; }
+.kb-suggest { border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 8px; padding: .6rem .8rem; display: flex; flex-direction: column; gap: .4rem; margin: .25rem 0; }
+.kb-suggest details { background: #fff; border-radius: 6px; padding: .4rem .6rem; }
+.kb-suggest summary { cursor: pointer; font-weight: 600; }
+.kb-suggest details p { margin: .4rem 0 0; }
+.kb-top { margin: 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: .35rem; }
 @media (max-width: 760px) {
   .layout { grid-template-columns: 1fr; min-height: 0; }
   /* The sidebar becomes a top bar: brand, links and account wrap onto rows. */

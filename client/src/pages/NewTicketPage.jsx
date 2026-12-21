@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, isStaff } from "../api.js";
+import { ArticleBadges, useDebounced } from "../components/Knowledge.jsx";
 
 const CATEGORIES = ["Hardware", "Software", "Network", "Access", "Email", "Other"];
 const LEVELS = ["High", "Medium", "Low"];
@@ -19,6 +20,46 @@ const EMPTY = {
   impact: "Medium",
   urgency: "Medium",
 };
+
+/**
+ * Self-service: while someone types a title, up to three matching articles
+ * are shown with their steps, so a known problem can be fixed without a
+ * ticket. Same matching rule as an agent's suggestions; requesters only
+ * ever get public articles (the API filters them).
+ */
+function ArticleSuggestions({ title, category }) {
+  // Results with the words they were for, so stale results are never shown.
+  const [found, setFound] = useState({ query: "", list: [] });
+  const query = useDebounced(title.trim(), 350);
+  const searching = query.length >= 4;
+
+  useEffect(() => {
+    if (!searching) return undefined;
+    let cancelled = false;
+    api.suggestForDraft({ title: query, category })
+      .then((list) => !cancelled && setFound({ query, list: Array.isArray(list) ? list : [] }))
+      .catch(() => !cancelled && setFound({ query, list: [] }));
+    return () => {
+      cancelled = true;
+    };
+  }, [query, category, searching]);
+
+  const articles = searching && found.query === query ? found.list : [];
+  if (!articles.length) return null;
+  return (
+    <aside className="kb-suggest" aria-label="Articles that might help" data-testid="kb-suggestions">
+      <strong>These articles might solve it</strong>
+      {articles.map((a) => (
+        <details key={a.id}>
+          <summary>{a.title} <ArticleBadges article={a} /></summary>
+          <p className="muted small pre-line">{a.symptoms}</p>
+          <p className="pre-line">{a.resolution}</p>
+        </details>
+      ))}
+      <span className="muted small">Still stuck? Carry on and create the ticket.</span>
+    </aside>
+  );
+}
 
 export function NewTicketPage({ user, onCreated }) {
   const staff = isStaff(user);
@@ -57,6 +98,7 @@ export function NewTicketPage({ user, onCreated }) {
       <form className="card form" onSubmit={submit}>
         <label htmlFor="title">Title</label>
         <input id="title" value={form.title} onChange={update("title")} required minLength={5} maxLength={120} />
+        <ArticleSuggestions title={form.title} category={form.category} />
 
         <label htmlFor="description">Description</label>
         <textarea

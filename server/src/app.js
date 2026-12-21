@@ -6,10 +6,13 @@ import { DEFAULT_SLA_POLICY, IMPACTS, PRIORITIES, SLA_TARGETS, URGENCIES } from 
 import { STATUSES } from "./domain/workflow.js";
 import { createTicketRepository, TicketError } from "./ticketRepository.js";
 import { createReports } from "./reports.js";
+import { createKnowledgeRepository } from "./knowledgeRepository.js";
+import { searchArticles, suggestArticles } from "./domain/knowledge.js";
 import { createExports, EVENT_COLUMNS, TICKET_COLUMNS, toCsv } from "./exports.js";
 import { AuthError, createAuth, createLoginThrottle, readCookie, SESSION_COOKIE, SESSION_HOURS } from "./auth.js";
 import {
-  assignDenied, canViewReports, canViewTicket, isStaff, NOTE_VISIBILITIES, noteDenied, noteVisibilities,
+  ARTICLE_AUDIENCES, ARTICLE_STATUSES, articlePermissions, assignDenied, canArchiveArticle, canEditArticle,
+  canViewArticle, canViewReports, canViewTicket, isStaff, NOTE_VISIBILITIES, noteDenied, noteVisibilities,
   statusDenied, ticketPermissions,
 } from "./domain/permissions.js";
 
@@ -48,6 +51,35 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "use YYYY-MM-DD")
 const exportQuerySchema = z.object({ from: isoDate.optional(), to: isoDate.optional() })
   .refine((q) => !q.from || !q.to || q.from <= q.to, { message: "from must not be after to", path: ["from"] });
 
+// Knowledge base articles.
+const articleFields = {
+  title: z.string().trim().min(5).max(120),
+  category: z.enum(CATEGORIES),
+  symptoms: z.string().trim().min(10).max(2000),
+  resolution: z.string().trim().min(10).max(4000),
+  audience: z.enum(ARTICLE_AUDIENCES),
+};
+const createArticleSchema = z.object({
+  ...articleFields,
+  audience: articleFields.audience.optional(), // internal unless the author chooses public
+  sourceTicketId: z.number().int().positive().optional(),
+});
+const updateArticleSchema = z.object(Object.fromEntries(Object.entries(articleFields).map(([k, v]) => [k, v.optional()])))
+  .refine((body) => Object.values(body).some((v) => v !== undefined), { message: "nothing to change" });
+const articleStatusSchema = z.object({ status: z.enum(ARTICLE_STATUSES) });
+const articleSearchSchema = z.object({
+  q: z.string().max(200).optional(),
+  category: z.enum(CATEGORIES).optional(),
+  limit: z.coerce.number().int().min(1).max(50).optional(),
+});
+// Self-service suggestions while someone is still writing a ticket.
+const suggestQuerySchema = z.object({
+  title: z.string().max(120).optional(),
+  description: z.string().max(2000).optional(),
+  category: z.enum(CATEGORIES).optional(),
+});
+const linkArticleSchema = z.object({ articleId: z.number().int().positive() });
+
 const loginSchema = z.object({
   username: z.string().trim().min(1).max(40),
   password: z.string().min(1).max(200),
@@ -62,9 +94,9 @@ function parse(schema, data) {
   return result.data;
 }
 
-function parseId(raw) {
+function parseId(raw, what = "Ticket") {
   const id = Number(raw);
-  if (!Number.isInteger(id) || id < 1) throw new TicketError("Ticket id must be a positive integer.", 400);
+  if (!Number.isInteger(id) || id < 1) throw new TicketError(`${what} id must be a positive integer.`, 400);
   return id;
 }
 
@@ -95,6 +127,7 @@ export function createApp({
   const tickets = createTicketRepository(db, { now, slaPolicy });
   const reports = createReports(db, { now });
   const exports = createExports(db, { now });
+  const knowledge = createKnowledgeRepository(db, { now });
   const auth = createAuth(db, { now, sessionHours });
   const throttle = createLoginThrottle({ now });
   const app = express();
@@ -234,6 +267,93 @@ export function createApp({
     const denied = noteDenied(req.user, ticket, visibility);
     if (denied) throw new AuthError(denied, 403);
     res.status(201).json(tickets.addComment(ticket.id, note, req.user.username, visibility));
+  });
+
+  // ---- Knowledge base: linking articles to tickets ---------------------------------
+
+  // Articles used on this ticket. Requesters only get the public ones (filtered in SQL).
+  app.get("/api/tickets/:id/articles", (req, res) => {
+    const ticket = visibleTicket(req);
+    const audience = isStaff(req.user) ? undefined : "public";
+    res.json(knowledge.forTicket(ticket.id, { audience }));
+  });
+
+  // Up to three articles that match the ticket's words (staff only: it's a work aid).
+  app.get("/api/tickets/:id/suggested-articles", requireStaff, (req, res) => {
+    const ticket = visibleTicket(req);
+    const linked = knowledge.forTicket(ticket.id).map((a) => a.id);
+    const suggestions = suggestArticles(ticket, knowledge.list({ includeArchived: false }), { exclude: linked });
+    res.json(suggestions.map(({ article, score, matched }) => ({ ...article, score, matched })));
+  });
+
+  app.post("/api/tickets/:id/articles", requireStaff, (req, res) => {
+    const ticket = visibleTicket(req);
+    const { articleId } = parse(linkArticleSchema, req.body);
+    res.status(201).json(knowledge.link(ticket.id, articleId, req.user.username));
+  });
+
+  app.delete("/api/tickets/:id/articles/:articleId", requireStaff, (req, res) => {
+    const ticket = visibleTicket(req);
+    knowledge.unlink(ticket.id, parseId(req.params.articleId, "Article"), req.user.username);
+    res.status(204).end();
+  });
+
+  // ---- Knowledge base: articles ----------------------------------------------------
+
+  app.use("/api/kb", requireUser);
+
+  const withArticlePermissions = (user, article) => ({ ...article, permissions: articlePermissions(user) });
+
+  /** The article if this user may read it; otherwise 404, so staff-only titles can't be probed. */
+  function visibleArticle(req) {
+    const article = knowledge.getById(parseId(req.params.id, "Article"));
+    if (!canViewArticle(req.user, article)) throw new TicketError("Article not found.", 404);
+    return article;
+  }
+
+  // Search (or list, with no q). Requesters search public, published articles only.
+  app.get("/api/kb/articles", (req, res) => {
+    const { q = "", category, limit } = parse(articleSearchSchema, req.query);
+    const staff = isStaff(req.user);
+    const articles = knowledge.list(staff ? {} : { audience: "public", includeArchived: false });
+    // Staff also see archived articles, after the current ones (they're never suggested).
+    const results = searchArticles(q, articles, { category, limit, includeArchived: staff });
+    res.json(results.map(({ article, matched }) => ({ ...withArticlePermissions(req.user, article), matched })));
+  });
+
+  // Suggestions for a ticket that hasn't been raised yet (the New ticket form),
+  // by the same rule agents get on a ticket. Requesters: public articles only.
+  app.get("/api/kb/suggestions", (req, res) => {
+    const draft = parse(suggestQuerySchema, req.query);
+    const articles = knowledge.list(isStaff(req.user) ? { includeArchived: false } : { audience: "public", includeArchived: false });
+    res.json(suggestArticles(draft, articles).map(({ article, matched }) => ({ ...article, matched })));
+  });
+
+  app.get("/api/kb/articles/:id", (req, res) => {
+    res.json(withArticlePermissions(req.user, visibleArticle(req)));
+  });
+
+  app.post("/api/kb/articles", (req, res) => {
+    if (!canEditArticle(req.user)) throw new AuthError("Only service desk staff can write knowledge articles.", 403);
+    const input = parse(createArticleSchema, req.body);
+    if (input.sourceTicketId != null && !tickets.getById(input.sourceTicketId)) {
+      throw new TicketError("Invalid request. sourceTicketId: no ticket with that id.", 400);
+    }
+    res.status(201).json(withArticlePermissions(req.user, knowledge.create(input, req.user.username)));
+  });
+
+  app.patch("/api/kb/articles/:id", (req, res) => {
+    if (!canEditArticle(req.user)) throw new AuthError("Only service desk staff can edit knowledge articles.", 403);
+    const article = visibleArticle(req);
+    const changes = parse(updateArticleSchema, req.body);
+    res.json(withArticlePermissions(req.user, knowledge.update(article.id, changes, req.user.username)));
+  });
+
+  app.patch("/api/kb/articles/:id/status", (req, res) => {
+    const article = visibleArticle(req);
+    if (!canArchiveArticle(req.user)) throw new AuthError("Only a team lead can archive or restore articles.", 403);
+    const { status } = parse(articleStatusSchema, req.body);
+    res.json(withArticlePermissions(req.user, knowledge.setStatus(article.id, status, req.user.username)));
   });
 
   app.get("/api/reports/summary", requireUser, (req, res) => {

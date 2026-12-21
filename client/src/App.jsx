@@ -5,12 +5,22 @@ import { TicketPage } from "./pages/TicketPage.jsx";
 import { NewTicketPage } from "./pages/NewTicketPage.jsx";
 import { ReportsPage } from "./pages/ReportsPage.jsx";
 import { LoginPage } from "./pages/LoginPage.jsx";
+import { KnowledgePage } from "./pages/KnowledgePage.jsx";
 import { SlaPolicyContext } from "./slaPolicy.js";
 
-// Minimal hash router: #/queue, #/tickets/12, #/new, #/reports
-function parseHash(hash) {
-  const [, page = "queue", id] = hash.replace(/^#/, "").split("/");
-  return { page, id: id ? Number(id) : null };
+// Minimal hash router: #/queue, #/tickets/12, #/new, #/reports,
+// #/kb, #/kb/5, #/kb/5/edit, #/kb/new?from=12
+export function parseHash(hash) {
+  const [path, query = ""] = hash.replace(/^#/, "").split("?");
+  const [, page = "queue", second, third] = path.split("/");
+  const id = /^\d+$/.test(second ?? "") ? Number(second) : null;
+  const from = Number(new URLSearchParams(query).get("from"));
+  return {
+    page: page || "queue",
+    id,
+    action: (id ? third : second) ?? null,
+    fromTicketId: Number.isInteger(from) && from > 0 ? from : null,
+  };
 }
 
 export function App() {
@@ -66,8 +76,8 @@ export function App() {
 
   const staff = isStaff(user);
   const nav = staff
-    ? [["queue", "Queue"], ["new", "New ticket"], ["reports", "Reports"]]
-    : [["queue", "My tickets"], ["new", "New ticket"]];
+    ? [["queue", "Queue"], ["new", "New ticket"], ["kb", "Knowledge base"], ["reports", "Reports"]]
+    : [["queue", "My tickets"], ["new", "New ticket"], ["kb", "Knowledge base"]];
   // A requester who opens #/reports gets their tickets instead.
   const page = !staff && route.page === "reports" ? "queue" : route.page;
 
@@ -102,6 +112,8 @@ export function App() {
           <TicketPage key={route.id} ticketId={route.id} user={user} onBack={() => go("/queue")} />
         ) : page === "new" ? (
           <NewTicketPage user={user} onCreated={(id) => go(`/tickets/${id}`)} />
+        ) : page === "kb" ? (
+          <KnowledgePage user={user} id={route.id} action={route.action} fromTicketId={route.fromTicketId} go={go} />
         ) : page === "reports" ? (
           <ReportsPage />
         ) : (

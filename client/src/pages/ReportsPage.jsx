@@ -76,6 +76,38 @@ export function ExportCard() {
   );
 }
 
+/** How much the knowledge base is used: resolved tickets with an article, and the most-used articles. */
+export function KnowledgeReport({ knowledge }) {
+  return (
+    <div className="card" data-testid="knowledge-report">
+      <h2>Knowledge base</h2>
+      <div className="stats">
+        <Stat label="Current articles" value={knowledge.articles} />
+        <Stat
+          label="Resolved with an article"
+          value={knowledge.linkedResolutionPercent == null ? null : `${knowledge.linkedResolutionPercent}%`}
+          hint={`${knowledge.resolvedWithArticle} resolved ticket${knowledge.resolvedWithArticle === 1 ? "" : "s"} had an article linked`}
+        />
+      </div>
+      {knowledge.topArticles.length > 0 ? (
+        <>
+          <h3>Most used</h3>
+          <ol className="kb-top">
+            {knowledge.topArticles.map((a) => (
+              <li key={a.id}>
+                <a href={`#/kb/${a.id}`}>{a.title}</a>{" "}
+                <span className="muted small">· {a.links} ticket{a.links === 1 ? "" : "s"}</span>
+              </li>
+            ))}
+          </ol>
+        </>
+      ) : (
+        <p className="muted small">No articles have been linked to tickets yet.</p>
+      )}
+    </div>
+  );
+}
+
 export function ReportsPage() {
   const [summary, setSummary] = useState(null);
   const [error, setError] = useState("");
@@ -118,6 +150,8 @@ export function ReportsPage() {
         />
         <BarChart title="By category" data={summary.byCategory} />
       </div>
+
+      {summary.knowledge && <KnowledgeReport knowledge={summary.knowledge} />}
 
       <ExportCard />
     </section>

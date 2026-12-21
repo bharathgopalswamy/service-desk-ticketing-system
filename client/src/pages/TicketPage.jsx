@@ -5,6 +5,7 @@ import { formatDateTime, formatDuration, formatWeekdayDateTime } from "../sla.js
 import { useTicketCalendar } from "../slaPolicy.js";
 import { describeCalendar, isWorkingTime, nextWorkingTime } from "../../../shared/slaCalendar.js";
 import { useNow } from "../useNow.js";
+import { ArticleBadges, useDebounced } from "../components/Knowledge.jsx";
 
 // Statuses that need a note: the resolution, or the reason for a hold.
 const NOTE_REQUIRED = ["Resolved", "On Hold"];
@@ -17,11 +18,144 @@ function describeEvent(e) {
     case "comment": return e.visibility === "internal" ? "Internal note" : "Reply";
     case "sla_paused": return "SLA clock paused";
     case "sla_resumed": return `SLA clock restarted · resolution now due ${formatDateTime(e.toValue)}`;
+    case "article_linked": return `Knowledge article linked: ${e.note}`;
+    case "article_unlinked": return `Knowledge article removed: ${e.note}`;
     default: return e.type;
   }
 }
 
-const NO_PERMISSIONS = { assign: "none", changeStatus: false, comment: false, noteVisibilities: [] };
+const NO_PERMISSIONS = { assign: "none", changeStatus: false, comment: false, noteVisibilities: [], linkArticles: false };
+
+/**
+ * Knowledge articles for this ticket. Staff see what is linked, up to three
+ * suggestions that match the ticket's words (and why), and can search for
+ * another; requesters see the public articles staff linked. A failure here
+ * never hides the ticket itself.
+ */
+function KnowledgeCard({ ticket, staff, version, onChanged }) {
+  const [linked, setLinked] = useState(null);
+  const [suggested, setSuggested] = useState([]);
+  const [q, setQ] = useState("");
+  // Search results with the words they were for, so stale results are never shown.
+  const [found, setFound] = useState({ query: "", list: [] });
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const query = useDebounced(q.trim());
+  const canLink = !!ticket.permissions?.linkArticles;
+
+  useEffect(() => {
+    let cancelled = false;
+    const asList = (list) => (Array.isArray(list) ? list : []);
+    api.ticketArticles(ticket.id).then((list) => !cancelled && setLinked(asList(list))).catch(() => !cancelled && setLinked([]));
+    if (staff) api.suggestedArticles(ticket.id).then((list) => !cancelled && setSuggested(asList(list))).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [ticket.id, staff, version]);
+
+  const searching = canLink && query.length >= 2;
+  useEffect(() => {
+    if (!searching) return undefined;
+    let cancelled = false;
+    api.searchArticles({ q: query, limit: 5 })
+      .then((list) => !cancelled && setFound({ query, list: list.filter((a) => a.status !== "archived") }))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [query, searching]);
+  const results = searching && found.query === query ? found.list : [];
+
+  async function act(action) {
+    setBusy(true);
+    try {
+      await action();
+      setError("");
+      setQ("");
+      onChanged();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (linked === null) return null;
+  if (!staff && linked.length === 0) return null;
+  const linkedIds = new Set(linked.map((a) => a.id));
+  const resolved = ticket.status === "Resolved" || ticket.status === "Closed";
+
+  const linkButton = (a) => (
+    <button type="button" disabled={busy} onClick={() => act(() => api.linkArticle(ticket.id, a.id))}
+      aria-label={`Link article: ${a.title}`}>
+      Link
+    </button>
+  );
+
+  return (
+    <div className="card kb-card" data-testid="knowledge-card">
+      <h2>{staff ? "Knowledge base" : "Articles for this problem"}</h2>
+      {error && <p role="alert" className="error">{error}</p>}
+
+      {linked.length > 0 ? (
+        <ul className="kb-links" aria-label="Linked articles">
+          {linked.map((a) => (
+            <li key={a.id}>
+              <a href={`#/kb/${a.id}`}>{a.title}</a> <ArticleBadges article={a} />
+              {staff && canLink && (
+                <button type="button" className="link" disabled={busy} aria-label={`Remove link: ${a.title}`}
+                  onClick={() => act(() => api.unlinkArticle(ticket.id, a.id))}>
+                  Remove
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted small">No article linked yet.</p>
+      )}
+
+      {staff && canLink && suggested.length > 0 && (
+        <>
+          <h3>Suggested</h3>
+          <ul className="kb-links" aria-label="Suggested articles">
+            {suggested.map((a) => (
+              <li key={a.id}>
+                <a href={`#/kb/${a.id}`}>{a.title}</a> <ArticleBadges article={a} />
+                <span className="muted small"> matched: {a.matched.join(", ")}</span>
+                {linkButton(a)}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
+      {staff && canLink && (
+        <>
+          <label htmlFor="kb-find">Find another article</label>
+          <input id="kb-find" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search the knowledge base" />
+          {results.length > 0 && (
+            <ul className="kb-links" aria-label="Search results">
+              {results.map((a) => (
+                <li key={a.id}>
+                  <a href={`#/kb/${a.id}`}>{a.title}</a> <ArticleBadges article={a} />
+                  {linkedIds.has(a.id) ? <span className="muted small"> already linked</span> : linkButton(a)}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+
+      {staff && resolved && (
+        <p className="small kb-write">
+          <a href={`#/kb/new?from=${ticket.id}`}>Write an article from this ticket</a>
+          <span className="muted"> · starts from its description and resolution note</span>
+        </p>
+      )}
+    </div>
+  );
+}
 
 const NOTE_KINDS = {
   internal: { label: "Internal note", hint: "Staff only. The requester never sees it.", button: "Add internal note" },
@@ -273,6 +407,8 @@ export function TicketPage({ ticketId, user, onBack }) {
           ) : null}
         </div>
       </div>
+
+      <KnowledgeCard ticket={ticket} staff={staff} version={version} onChanged={() => setVersion((v) => v + 1)} />
 
       <div className="card">
         <h2>Audit trail</h2>
