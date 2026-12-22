@@ -41,6 +41,21 @@ export function createReports(db, { now = () => new Date() } = {}) {
              SUM(CASE WHEN resolved_at <= resolve_due_at THEN 1 ELSE 0 END) AS onTime
       FROM tickets WHERE resolved_at IS NOT NULL`).get();
 
+    // Knowledge base use: how many resolved tickets had an article linked,
+    // and which articles were used most. Archived articles still count
+    // (they helped when they were linked).
+    const kb = db.prepare(`
+      SELECT
+        (SELECT COUNT(*) FROM kb_articles WHERE status = 'published') AS articles,
+        COUNT(*) AS resolved,
+        SUM(CASE WHEN EXISTS (SELECT 1 FROM ticket_articles ta WHERE ta.ticket_id = t.id) THEN 1 ELSE 0 END)
+          AS resolvedWithArticle
+      FROM tickets t WHERE t.resolved_at IS NOT NULL`).get();
+    const topArticles = db.prepare(`
+      SELECT a.id, a.title, a.audience, COUNT(*) AS links
+      FROM ticket_articles ta JOIN kb_articles a ON a.id = ta.article_id
+      GROUP BY a.id ORDER BY links DESC, a.id LIMIT 5`).all().map((row) => ({ ...row }));
+
     return {
       total: totals.total,
       open: totals.open ?? 0,
@@ -54,6 +69,15 @@ export function createReports(db, { now = () => new Date() } = {}) {
       byStatus: countBy("status"),
       byPriority: countBy("priority"),
       byCategory: countBy("category"),
+      knowledge: {
+        articles: kb.articles,
+        resolvedWithArticle: kb.resolvedWithArticle ?? 0,
+        // Share of resolved tickets with at least one linked article.
+        linkedResolutionPercent: kb.resolved
+          ? Math.round(((kb.resolvedWithArticle ?? 0) / kb.resolved) * 1000) / 10
+          : null,
+        topArticles,
+      },
     };
   }
 

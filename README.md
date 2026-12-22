@@ -7,7 +7,7 @@
 
 An IT service desk backend modelled on how internal support teams handle incidents: tickets get a priority from **impact × urgency**, carry **SLA deadlines**, move through a controlled **status workflow**, and keep a full **audit trail**. A reporting endpoint gives the numbers a support lead reviews each week.
 
-> Status: **v0.4 in progress** — v0.3 done (SLA pause on hold, sign-in and roles, business-hours SLA clock); CSV export for Power BI / Excel ✅, internal notes vs public replies ✅, knowledge base next. REST API, React dashboard, demo data, 175 automated tests + 11 browser tests, Docker. Portfolio project with fictional data.
+> Status: **v0.4 in progress** — v0.3 done (SLA pause on hold, sign-in and roles, business-hours SLA clock); CSV export for Power BI / Excel ✅, internal notes vs public replies ✅, knowledge base ✅; PostgreSQL option next. REST API, React dashboard, demo data, 218 automated tests + 15 browser tests, Docker. Portfolio project with fictional data.
 
 ![Ticket queue](docs/screenshots/queue.png)
 
@@ -45,6 +45,22 @@ It demonstrates the day-to-day logic of IT support and application support work 
 |---|---|
 | ![Export data card](docs/screenshots/reports-export.png) | See [docs/POWER_BI.md](docs/POWER_BI.md) for the data model and DAX measures |
 
+| Knowledge base: search, category filter, who can read each article | Agent on a ticket: suggested article and why it matched |
+|---|---|
+| ![Knowledge base list](docs/screenshots/kb-list.png) | ![Suggested article on a ticket](docs/screenshots/ticket-kb-suggestions.png) |
+
+| Requester raising a ticket: matching public articles, with the steps | Writing an article from a resolved ticket (pre-filled, linked back) |
+|---|---|
+| ![Self-service suggestions on the New ticket form](docs/screenshots/new-ticket-kb.png) | ![Article written from a ticket](docs/screenshots/kb-write-from-ticket.png) |
+
+| Article page (staff-only article, version and source ticket) | Reports: resolved tickets with an article, most-used articles |
+|---|---|
+| ![Knowledge article](docs/screenshots/kb-article.png) | ![Knowledge base report](docs/screenshots/reports-kb.png) |
+
+| Phone (390 px): knowledge base for a requester | |
+|---|---|
+| <img src="docs/screenshots/mobile-kb.png" alt="Knowledge base on a phone" width="300"> | |
+
 | Phone (390 px): sidebar becomes a top bar, queue scrolls inside its box | New ticket (staff raise tickets for someone else) |
 |---|---|
 | <img src="docs/screenshots/mobile-queue.png" alt="Queue on a phone" width="300"> | ![New ticket](docs/screenshots/new-ticket.png) |
@@ -59,6 +75,7 @@ It demonstrates the day-to-day logic of IT support and application support work 
 - **SLA clock pauses while On Hold** — waiting on the requester, a vendor or another team doesn't count against the resolution SLA. A hold needs a reason; when work restarts, the deadline moves later by exactly the time on hold, and both moments are written to the audit trail. A ticket that breached before the hold stays breached. Older databases are upgraded on start-up by replaying past holds from the audit trail
 - **Sign-in and roles** — requester, agent and team lead accounts (see [Roles](#roles)). Passwords are stored as salted scrypt hashes; sessions are random tokens in an `HttpOnly`, `SameSite=Lax` cookie (only a SHA-256 hash of the token is stored) and end after 8 hours; 5 failed sign-ins lock a username for 15 minutes; a wrong username and a wrong password get the same answer. The server enforces every rule; the dashboard only shows the actions the server says this user has
 - **Internal notes vs public replies** — staff choose per note: an *internal note* (staff only, the default, highlighted "Staff only" in the timeline) or a *reply to requester*. Requesters can only write replies and never receive internal notes: the history query leaves them out for a requester, so the text never reaches their browser. Resolution notes and hold reasons are shown to the requester, so status buttons are disabled while text is typed as an internal note. Upgrading an older database makes existing staff notes internal ("when in doubt, hide")
+- **Knowledge base linked to resolutions** — staff write articles (symptoms + steps) that are either *staff only* (the default) or for *everyone*. On a ticket, agents get up to three suggested articles with the words that matched, link the one they used (written to the audit trail), and can search for others. "Write an article from this ticket" starts from the ticket's description and resolution note and links the new article back. While a requester types a ticket title, matching public articles are shown with their steps, so a known problem can be fixed without raising a ticket. Requesters never receive staff-only articles (filtered in SQL; by id → 404), and a link to one stays off their timeline. Edits bump a version number; team leads archive out-of-date articles, which stay on old tickets but are no longer suggested. The Reports page shows the share of resolved tickets with an article and the most-used articles
 - **Audit trail** — every creation, assignment, status change and comment is recorded with actor and time
 - **Reporting** — totals, open and on-hold tickets, SLA breaches (on-hold tickets judged at the moment the hold started), total time on hold, SLA compliance %, average resolution time, and counts by status, priority and category, all in SQL
 - **CSV export for Power BI / Excel** — two files that join on `ticket_id`: one row per ticket with every SLA result already worked out (response Met/Missed/Pending, resolution Met/Breached/On track/Paused, resolution hours, hours on hold, reopen count), and one row per audit event. Optional date range by the desk's local date. The SLA columns use the same functions as the API, so the export reconciles with the Reports page (checked by tests). No email addresses, descriptions or comment text are exported, requesters aren't named, and cells that look like spreadsheet formulas are neutralised. [docs/POWER_BI.md](docs/POWER_BI.md) has the column guide, data model and DAX measures
@@ -76,6 +93,7 @@ It demonstrates the day-to-day logic of IT support and application support work 
 | Assign | — | Only to themselves, and only an unassigned ticket | Anyone, any time (reassign) |
 | Change status | — | Only tickets assigned to them | Any ticket |
 | Reports | — | ✅ | ✅ |
+| Knowledge base | Read public articles | Read all, write, edit, link to tickets | Same, plus archive / restore |
 
 Tickets can only be assigned to active agent or lead accounts, so there are no typos in the queue. Every action is recorded in the audit trail under the signed-in username.
 
@@ -120,8 +138,8 @@ docker compose up --build
 npm install
 npm run seed       # optional: load demo tickets and demo accounts (password demo1234)
 npm run dev        # API on :4000, dashboard on http://localhost:5173
-npm test           # 175 tests (server + client)
-npm run test:e2e   # 9 browser tests (Playwright, Chromium); see e2e/README.md
+npm test           # 218 tests (server + client)
+npm run test:e2e   # 15 browser tests (Playwright, Chromium); see e2e/README.md
 npm run lint
 ```
 
@@ -149,11 +167,21 @@ npm run create-user -- --username sam.o --name "Sam Okafor" --email sam@example.
 | PATCH | `/api/tickets/:id/assignee` | Assign (New → Assigned); agents only to themselves |
 | PATCH | `/api/tickets/:id/status` | Change status (assigned agent or lead; `note` required for Resolved and On Hold; On Hold pauses the resolution SLA) |
 | POST | `/api/tickets/:id/comments` | Add a note `{ note, visibility? }`: `internal` (staff only; the default for staff) or `public` (a reply; always for requesters, `internal` → 403) |
-| GET | `/api/reports/summary` | SLA and volume report (staff) |
+| GET | `/api/kb/articles?q=&category=&limit=` | Search the knowledge base, best match first (`matched` lists the words found); requesters get public, current articles only; staff also get archived ones, last |
+| GET | `/api/kb/articles/:id` | One article (staff-only or archived → 404 for requesters) |
+| POST | `/api/kb/articles` | Write an article `{ title, category, symptoms, resolution, audience?, sourceTicketId? }` (staff); with `sourceTicketId` it is linked to that ticket |
+| PATCH | `/api/kb/articles/:id` | Edit some fields (staff); bumps `version` |
+| PATCH | `/api/kb/articles/:id/status` | `{ status: "archived" \| "published" }` (team lead) |
+| GET | `/api/kb/suggestions?title=&description=&category=` | Articles matching a ticket still being written (requesters: public only) |
+| GET | `/api/tickets/:id/articles` | Articles linked to a ticket (requesters: public only) |
+| GET | `/api/tickets/:id/suggested-articles` | Up to 3 matching articles not yet linked, with `matched` words (staff) |
+| POST | `/api/tickets/:id/articles` | Link `{ articleId }` (staff; 409 if already linked, archived, or the ticket is Closed) |
+| DELETE | `/api/tickets/:id/articles/:articleId` | Remove a link (staff) |
+| GET | `/api/reports/summary` | SLA and volume report, incl. knowledge base use (staff) |
 | GET | `/api/exports/tickets.csv?from=&to=` | Tickets with SLA results as CSV (staff); `from`/`to` are optional local dates `YYYY-MM-DD` |
 | GET | `/api/exports/ticket-events.csv?from=&to=` | Audit events of those tickets as CSV (staff) |
 
-Everything under `/api/tickets`, `/api/agents`, `/api/reports` and `/api/exports` needs a sign-in (401 otherwise). Not allowed → 403 with the reason; someone else's ticket → 404.
+Everything under `/api/tickets`, `/api/kb`, `/api/agents`, `/api/reports` and `/api/exports` needs a sign-in (401 otherwise). Not allowed → 403 with the reason; someone else's ticket → 404.
 
 Example (with the demo data loaded):
 
@@ -176,19 +204,20 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the component diagram, data
 ```text
 client/
 ├── src/
-│   ├── pages/               # Sign-in, Queue, Ticket, New ticket, Reports
-│   ├── components/Badges.jsx
+│   ├── pages/               # Sign-in, Queue, Ticket, New ticket, Knowledge base, Reports
+│   ├── components/          # Badges, knowledge-base badges and search helpers
 │   ├── api.js               # REST client
 │   ├── sla.js               # SLA countdown state
 │   └── slaPolicy.js         # SLA calendars from the API (React context)
 └── tests/                   # React Testing Library + SLA unit tests
 server/
 ├── src/
-│   ├── domain/              # sla.js, workflow.js, permissions.js (pure business rules)
+│   ├── domain/              # sla.js, workflow.js, permissions.js, knowledge.js (pure business rules)
 │   ├── auth.js              # Passwords, sessions, sign-in throttle
 │   ├── createUser.js        # `npm run create-user`
 │   ├── db.js                # Schema + upgrade of older databases
 │   ├── ticketRepository.js  # Ticket queries + rules + audit events
+│   ├── knowledgeRepository.js # Articles and ticket links
 │   ├── reports.js           # Reporting SQL
 │   ├── exports.js           # CSV exports for Power BI / Excel
 │   ├── seed.js              # Fictional demo data
@@ -205,7 +234,7 @@ e2e/                         # Playwright browser tests (see e2e/README.md)
 - [x] v0.1 — API, SLA rules, workflow, audit trail, reporting
 - [x] v0.2 — React agent dashboard, demo data, Docker, architecture docs
 - [x] v0.3 — SLA clock pauses while On Hold · sign-in and roles (requester / agent / lead) · business-hours SLA clock
-- [ ] v0.4 — CSV export + documented Power BI model ✅ · internal notes vs public replies ✅ · knowledge-base articles linked to resolutions · PostgreSQL option
+- [ ] v0.4 — CSV export + documented Power BI model ✅ · internal notes vs public replies ✅ · knowledge-base articles linked to resolutions ✅ · PostgreSQL option
 
 ## Development log
 

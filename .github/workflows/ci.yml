@@ -61,5 +61,7 @@ jobs:
           curl -sf -b jar localhost:4000/api/reports/summary
           # CSV export for Power BI: staff only, header row first.
           curl -sf -b jar localhost:4000/api/exports/tickets.csv | head -c 40 | grep -q 'ticket_id,title,category'
+          # Knowledge base tables and demo articles exist in the container.
+          curl -sf -b jar 'localhost:4000/api/kb/articles?q=printer' | grep -q 'Printer jams again and again'
           # The shared SLA calendar code is in the image (business hours published).
           curl -sf localhost:4000/api/meta | grep -q '"timeZone":"America/Halifax"'

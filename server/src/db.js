@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS tickets (
 CREATE TABLE IF NOT EXISTS ticket_events (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   ticket_id  INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
-  type       TEXT    NOT NULL,          -- created | status_change | assigned | comment | sla_paused | sla_resumed
+  type       TEXT    NOT NULL,          -- created | status_change | assigned | comment | sla_paused | sla_resumed | article_linked | article_unlinked
   from_value TEXT,
   to_value   TEXT,
   note       TEXT,
@@ -59,6 +59,36 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at TEXT    NOT NULL
 );
 
+-- Knowledge base: how to fix a known problem. Written by staff; "public"
+-- articles are also shown to requesters. Archived articles are kept (they
+-- stay linked to old tickets) but are no longer suggested.
+CREATE TABLE IF NOT EXISTS kb_articles (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  title            TEXT    NOT NULL,
+  category         TEXT    NOT NULL,
+  symptoms         TEXT    NOT NULL,   -- what the person sees (matched against new tickets)
+  resolution       TEXT    NOT NULL,   -- the steps that fix it
+  audience         TEXT    NOT NULL DEFAULT 'internal' CHECK (audience IN ('public', 'internal')),
+  status           TEXT    NOT NULL DEFAULT 'published' CHECK (status IN ('published', 'archived')),
+  source_ticket_id INTEGER REFERENCES tickets(id) ON DELETE SET NULL, -- ticket it was written from
+  version          INTEGER NOT NULL DEFAULT 1,
+  created_by       TEXT    NOT NULL,
+  created_at       TEXT    NOT NULL,
+  updated_by       TEXT    NOT NULL,
+  updated_at       TEXT    NOT NULL
+);
+
+-- Which articles were used on which tickets (many-to-many). Linking and
+-- unlinking are also written to ticket_events, so the audit trail shows them.
+CREATE TABLE IF NOT EXISTS ticket_articles (
+  ticket_id  INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  article_id INTEGER NOT NULL REFERENCES kb_articles(id) ON DELETE CASCADE,
+  linked_by  TEXT    NOT NULL,
+  linked_at  TEXT    NOT NULL,
+  PRIMARY KEY (ticket_id, article_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ticket_articles_article ON ticket_articles(article_id);
 CREATE INDEX IF NOT EXISTS idx_tickets_status   ON tickets(status);
 CREATE INDEX IF NOT EXISTS idx_tickets_requester ON tickets(requester_email COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS idx_tickets_priority ON tickets(priority);

@@ -354,3 +354,55 @@ Since sign-in arrived (v0.3 b), requesters can open their own tickets, and they 
 4. When upgrading, how did you decide which old notes to hide? Why is "when in doubt, hide" the right call here?
 5. Where is the rule enforced (UI, API, database), and why more than one place?
 6. How would you change the SLA so that the first public reply counts as the first response?
+
+---
+
+## 2026-12-21 — v0.4 (b): knowledge base linked to resolutions
+
+### Why
+Agents kept solving the same problems from scratch, and requesters had no way to fix a common problem themselves. A knowledge base that is **linked to tickets** fixes both, and the links give the lead a number: how often a known fix was used.
+
+### What was built
+
+| Area | What | Files |
+|---|---|---|
+| Matching | Word normalisation, title 3 / symptoms 2 / steps 1, category bonus, suggestion threshold, ranking | `server/src/domain/knowledge.js` |
+| Rules | Who reads, writes, archives and links articles; `linkArticles` in each ticket's permissions | `server/src/domain/permissions.js` |
+| Database | `kb_articles` and `ticket_articles` tables (created on start-up for existing databases) | `server/src/db.js` |
+| Storage | Create (optionally from a ticket, linked back), versioned edit, archive/restore, link/unlink with audit events in one transaction | `server/src/knowledgeRepository.js` |
+| API | 10 endpoints under `/api/kb` and `/api/tickets/:id/articles` | `server/src/app.js` |
+| Report | Share of resolved tickets with an article, top 5 articles | `server/src/reports.js`, `ReportsPage.jsx` |
+| Dashboard | Knowledge base page (search, article, editor), Knowledge card on tickets, suggestions on the New ticket form | `client/src/pages/KnowledgePage.jsx`, `TicketPage.jsx`, `NewTicketPage.jsx`, `components/Knowledge.jsx` |
+| Demo data | 7 fictional articles (one archived), linked to demo tickets | `server/src/seed.js`, `server/src/index.js` |
+| Tests | +43 unit/component tests (218 total), +4 Playwright tests (15 total) | `server/tests/knowledge.test.js`, `client/tests/knowledge.test.jsx`, `e2e/knowledge.spec.js` |
+
+### Key concepts
+
+**Knowledge-centred support.** Service desks (ITIL calls it knowledge management) capture the fix at the moment a ticket is resolved, link it to the ticket, and reuse it. "Write an article from this ticket" starts from the ticket's description and resolution note, so capturing a fix takes a minute.
+
+**Ticket deflection.** If a requester can fix a known problem from an article while typing the ticket title, the ticket is never raised. The New ticket form shows up to three matching public articles with their steps.
+
+**Explainable matching.** Each article gets points for words found in its title (3), symptoms (2) and steps (1), plus 2 for the same category. A suggestion needs at least 3 points from words, so the category alone can't push a weak match onto the list. The words that matched are shown to the agent. It is deliberately simple: a small knowledge base doesn't need a search engine, and the rule fits in an interview answer.
+
+**Many-to-many link table.** One article can be used on many tickets and one ticket can use several articles, so `ticket_articles (ticket_id, article_id)` has a composite primary key. That key also stops the same link being added twice.
+
+**Audience = visibility again.** The same rule as internal notes: staff only by default, requester lists filtered in SQL, staff-only articles 404 for requesters, and a link event inherits the article's audience so a requester's timeline never shows a staff-only title.
+
+**Archive, don't delete.** Deleting an article would break the history of tickets that used it. Archived articles stay linked but are never suggested.
+
+### Verified today
+- `npm run lint` clean · `npm test` 218/218 · `npm run build` OK · `npm run test:e2e` 15/15 in Chromium
+- Demo data: the Wi-Fi, printer and "user not provisioned" tickets get the right article first; 2 of 3 resolved demo tickets have an article (66.7 %)
+- A database created without the new tables keeps its tickets and gains the tables on start-up
+- Screenshots taken from the production build at 1280 px and 390 px, no console errors
+
+### Not done / limits
+- No typo tolerance or synonyms; no full revision history (version number, author and time only); the CSV export doesn't include article links yet.
+
+### Practice questions
+1. Why link articles to tickets instead of just having a separate wiki?
+2. Walk through how an article is scored for a ticket. Why does the category bonus not count towards the threshold?
+3. Why is `ticket_articles` a separate table, and what does its primary key prevent?
+4. How do you make sure a requester never sees a staff-only article, including on their ticket's timeline?
+5. Why archive articles instead of deleting them?
+6. When would you replace the JavaScript matching with full-text search, and what would you use?

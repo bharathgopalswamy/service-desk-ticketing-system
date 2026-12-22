@@ -7,16 +7,17 @@ A single Node.js service exposes a REST API and serves a React single-page dashb
 ```mermaid
 flowchart LR
   subgraph Browser
-    UI[React dashboard<br/>Sign-in · Queue · Ticket · New · Reports]
+    UI[React dashboard<br/>Sign-in · Queue · Ticket · New · Knowledge base · Reports]
   end
   subgraph Node["Node.js service (Express 5)"]
     S[Session lookup + CSRF check<br/>app.js · auth.js]
     R[Routes + Zod validation<br/>permission checks<br/>app.js]
     TR[Ticket repository<br/>ticketRepository.js]
+    KR[Knowledge repository<br/>knowledgeRepository.js]
     RP[Reports + CSV exports<br/>reports.js · exports.js]
-    D[Domain rules<br/>sla.js · workflow.js · permissions.js]
+    D[Domain rules<br/>sla.js · workflow.js · permissions.js · knowledge.js]
   end
-  DB[(SQLite<br/>tickets · ticket_events<br/>users · sessions)]
+  DB[(SQLite<br/>tickets · ticket_events<br/>users · sessions<br/>kb_articles · ticket_articles)]
 
   UI -- "fetch /api/*  (HttpOnly session cookie)" --> S
   S --> R
@@ -24,6 +25,8 @@ flowchart LR
   R --> D
   R --> TR
   R --> RP
+  R --> KR
+  KR --> DB
   TR --> D
   TR --> DB
   RP --> DB
@@ -35,9 +38,9 @@ In development, Vite serves the dashboard on port 5173 and proxies `/api` to the
 
 | Layer | Files | Responsibility |
 |---|---|---|
-| Domain | `server/src/domain/sla.js`, `workflow.js`, `permissions.js` | Priority matrix, SLA targets, breach logic, allowed status transitions, who may do what. Pure functions. |
+| Domain | `server/src/domain/sla.js`, `workflow.js`, `permissions.js`, `knowledge.js` | Priority matrix, SLA targets, breach logic, allowed status transitions, who may do what, knowledge-base matching and ranking. Pure functions. |
 | Auth | `server/src/auth.js` | Password hashing (scrypt), users, sessions, sign-in throttle, cookie parsing. |
-| Data access | `server/src/ticketRepository.js`, `reports.js`, `exports.js`, `db.js` | All SQL. Parameterised queries only. Writes an audit event for every change. |
+| Data access | `server/src/ticketRepository.js`, `knowledgeRepository.js`, `reports.js`, `exports.js`, `db.js` | All SQL. Parameterised queries only. Writes an audit event for every change. |
 | HTTP | `server/src/app.js` | Session lookup, CSRF check, routes, Zod validation, permission checks, error handling (`TicketError` / `AuthError` → status code, everything else → generic 500). |
 | UI | `client/src/` | Sign-in page and pages for queue, ticket detail, new ticket and reports. `api.js` wraps fetch and reports an ended session; `sla.js` computes countdown state. The pages show actions from each ticket's `permissions`. |
 
@@ -46,6 +49,9 @@ In development, Vite serves the dashboard on port 5173 and proxies `/api` to the
 ```mermaid
 erDiagram
   tickets ||--o{ ticket_events : "has"
+  tickets ||--o{ ticket_articles : "used"
+  kb_articles ||--o{ ticket_articles : "used on"
+  tickets |o--o{ kb_articles : "written from"
   users ||--o{ sessions : "signed in as"
   users {
     int id PK
@@ -86,7 +92,7 @@ erDiagram
   ticket_events {
     int id PK
     int ticket_id FK
-    text type "created | assigned | status_change | comment | sla_paused | sla_resumed"
+    text type "created | assigned | status_change | comment | sla_paused | sla_resumed | article_linked | article_unlinked"
     text from_value
     text to_value
     text note
@@ -94,9 +100,30 @@ erDiagram
     text created_at
     text visibility "public | internal (staff-only work note)"
   }
+  kb_articles {
+    int id PK
+    text title
+    text category
+    text symptoms "what the person sees"
+    text resolution "the steps"
+    text audience "internal (default) | public"
+    text status "published | archived"
+    int source_ticket_id FK "ticket it was written from (nullable)"
+    int version "bumped on every saved change"
+    text created_by
+    text created_at
+    text updated_by
+    text updated_at
+  }
+  ticket_articles {
+    int ticket_id PK
+    int article_id PK
+    text linked_by
+    text linked_at
+  }
 ```
 
-Indexes: `tickets(status)`, `tickets(priority)`, `tickets(requester_email COLLATE NOCASE)`, `ticket_events(ticket_id)`.
+Indexes: `tickets(status)`, `tickets(priority)`, `tickets(requester_email COLLATE NOCASE)`, `ticket_events(ticket_id)`, `ticket_articles(article_id)` (the primary key covers lookups by ticket).
 
 `tickets.assignee` and `ticket_events.actor` hold usernames. A requester is linked to their tickets by email, because tickets can also be raised by staff for someone without an account (a phone call, a shared mailbox).
 
@@ -156,6 +183,31 @@ flowchart LR
 - **Filtered in SQL.** For a requester the history query itself leaves out internal rows, so private text never reaches the browser (not just hidden by CSS). Tests check the JSON a requester receives.
 - **Status notes are public.** A resolution note or hold reason explains what is happening to the requester's ticket, so it stays visible. To stop internal text leaking through that path, the dashboard disables status buttons while text is typed as an internal note and says why.
 - **Upgrade: when in doubt, hide.** Before this, the dashboard labelled every staff note "Work note" but requesters could read them. `migrate()` keeps a note public only if a requester account wrote it; staff notes and notes by unknown authors (from before sign-in existed) become internal.
+
+## Knowledge base linked to resolutions
+
+Articles record how a known problem is fixed (symptoms + steps). They are linked to the tickets they were used on, which makes three things possible: agents find a fix faster, requesters can fix common problems themselves, and the lead can see which fixes come up most.
+
+```mermaid
+flowchart LR
+  T[Ticket title + description] --> K["suggestArticles()<br/>domain/knowledge.js"]
+  A[(kb_articles<br/>published)] --> K
+  K -->|"top 3, with matched words"| AG[Agent: Link]
+  AG --> L[(ticket_articles)]
+  AG --> E[(ticket_events<br/>article_linked,<br/>visibility = article audience)]
+  R[Resolved ticket] -->|"Write an article from this ticket"| NEW["POST /api/kb/articles<br/>{…, sourceTicketId}"]
+  NEW --> A
+  NEW --> L
+  D[New ticket form: title] -->|"GET /api/kb/suggestions<br/>public only for requesters"| RQ[Requester reads the steps]
+  L --> REP[Reports: % resolved with an article,<br/>most-used articles]
+```
+
+- **Matching is a small, explainable rule** (`domain/knowledge.js`): words are lower-cased, common words dropped, simple plurals and "-ing" removed, and "Wi-Fi"/"wifi" joined. A word found in the title scores 3, in the symptoms 2, in the steps 1 (once per field, so repeating a word doesn't help), plus 2 if the category matches. A suggestion needs 3 points from words alone, so sharing a category and one passing word isn't enough. Ties go to the article used on more tickets. The `matched` words are returned so the agent can see why an article was suggested.
+- **Same rule for agents and requesters.** The New ticket form calls `/api/kb/suggestions` with the draft's title and category; the agent's ticket page calls `/api/tickets/:id/suggested-articles`. Both use `suggestArticles()`; the search box uses `searchArticles()` (any word, best first).
+- **Audience, like note visibility.** New articles are staff only unless the author picks "Everyone". Requesters' lists are filtered in SQL (`audience = 'public' AND status = 'published'`); a staff-only article by id answers 404. Linking writes an `article_linked` event whose visibility is the article's audience, so the title of a staff-only article never reaches a requester's timeline.
+- **Data rules in the repository.** One link per ticket and article (primary key; a second try is 409), no linking archived articles, no link changes on Closed tickets (409), and each link/unlink is written with its audit event in one transaction. An article written from a ticket is linked to it in the same transaction (unless that ticket is Closed: the source is still recorded).
+- **Archive, don't delete.** Team leads archive out-of-date articles. They stay on old tickets (the history stays true) but are never suggested; staff still see them, last, in search so they can be restored. Every saved change bumps `version` and records who made it.
+- **Upgrade.** The two tables are created with `CREATE TABLE IF NOT EXISTS`, so an existing database (the live demo) gets them on start-up with its tickets untouched. In demo mode, articles are seeded separately from tickets (only when `kb_articles` is empty) and linked to demo tickets by title, at a time after each ticket's last change.
 
 ## SLA clock and On Hold
 
@@ -251,6 +303,10 @@ flowchart LR
 | 404 for other people's tickets | Doesn't reveal which ticket ids exist | Slightly less obvious to debug than a 403 |
 | Note visibility stored per event, filtered in the history query | Private notes never leave the server for a requester; one table keeps the whole timeline in order | Every new event type must choose a visibility; anything not marked internal is public |
 | Staff notes internal by default; status buttons off while an internal note is typed | The mistake that hurts (publishing a private note) needs a deliberate choice | Resolving with a note takes one extra click ("Reply to requester") |
+| Knowledge matching as a weighted word rule in JavaScript, not SQLite full-text search | Easy to explain and unit-test; the same code works when PostgreSQL arrives; a desk's knowledge base is hundreds of articles, not millions | No typo tolerance or synonyms ("laptop" ≠ "notebook"); FTS5 or PostgreSQL `tsvector` would be the next step at scale |
+| Article audience defaults to staff only; requester lists filtered in SQL | Same "when in doubt, hide" rule as internal notes; publishing to requesters is a deliberate choice | An author must remember to choose "Everyone" for self-service articles |
+| Link events copy the article title at link time | The audit trail says what was linked even if the article is later renamed | Changing an article's audience later doesn't change the visibility of past link events |
+| Archive instead of delete | Old tickets keep their links; numbers in the report stay explainable | Archived articles accumulate; no edit history beyond version, author and time (a full revision table is a later step) |
 | In-memory sign-in throttle per username | Slows password guessing with no extra infrastructure | Resets on restart and isn't shared between processes; per-IP limits would be the next step |
 
 ## Testing strategy
@@ -263,6 +319,7 @@ flowchart LR
 - **Auth tests** — hashing and salts, cookie flags (HttpOnly, SameSite, Secure behind HTTPS), same answer for wrong user and wrong password, token stored only as a hash, lock-out after 5 failures and release after 15 minutes, sign-out, 8-hour expiry, deactivated users, cross-site requests blocked, every protected endpoint answers 401 without a sign-in (`server/tests/auth.test.js`).
 - **Role tests** — the permission rules as pure functions, then through the API: requesters limited to their own tickets (404 for others), agents only self-assign and only work their own tickets, leads reassign, assignees must be active staff (`server/tests/roles.test.js`). The older API and SLA tests sign in as a lead or agent through a shared helper (`server/tests/helpers.js`).
 - **Export tests** — CSV quoting and formula protection (read back with a small RFC 4180 parser), every SLA status, local dates across daylight saving, requesters not named, the export reconciling with the Reports page on demo data, staff-only access, date-range filtering and file names, invalid ranges refused, reopen counts (`server/tests/exports.test.js`). Client tests cover the export links and the backwards-range message.
+- **Knowledge base tests** — word normalisation (stopwords, plurals, "Wi-Fi", accents), field weights, the category bonus only with a word match, ranking and ties, suggestions threshold, permission rules; through the API: requesters only ever get public, current articles (search, by id, linked list, timeline), validation, versioned edits, lead-only archive, archived articles leave search and suggestions, link/unlink audit events, 409 for duplicate, archived and Closed, write-from-ticket links back, the report's link rate; plus an older database gaining the tables and the demo articles suggesting the right fix for demo tickets (`server/tests/knowledge.test.js`). Client tests cover routing, search, archive/restore, the pre-filled editor, linking a suggestion and the New ticket suggestions; 4 Playwright tests cover the agent → requester journey, self-service, write-from-ticket and phone width.
 - **Seed test** — demo data follows the same workflow rules as real use.
 - **Component tests (React Testing Library)** — queue rendering and filtering, only-allowed actions on the ticket page, resolution note requirement, live priority preview on the create form; sign-in (demo button, wrong password, session ended), navigation per role, and the ticket page for a requester, an agent on someone else's ticket, an agent taking a ticket and a lead assigning from the staff list. `fetch` is mocked.
 - **Browser tests (Playwright)** — the real server with demo data in Chromium: each role's main journey, the API refusing what the UI hides, downloading both CSV exports from the Reports page (row count matches the report), and no horizontal scrolling at 390 px. Any console error fails a test (`e2e/`).
