@@ -1,10 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import { createApp } from "../src/app.js";
-import { openDatabase } from "../src/db.js";
 import { createAuth, hashPassword, readCookie, verifyPassword } from "../src/auth.js";
 import { seed, seedUsers, DEMO_PASSWORD, DEMO_USERS } from "../src/seed.js";
-import { PASSWORD, setup, USERS } from "./helpers.js";
+import { openTestDatabase, PASSWORD, setup, USERS } from "./helpers.js";
 
 const HOUR = 3600_000;
 
@@ -21,7 +20,7 @@ describe("passwords", () => {
   });
 
   it("validates new accounts", async () => {
-    const auth = createAuth(openDatabase(":memory:"));
+    const auth = createAuth(await openTestDatabase());
     const base = { username: "new.agent", email: "new@example.com", role: "agent", password: "long-enough" };
     await expect(auth.createUser({ ...base, password: "short" }, { cost: 1024 })).rejects.toThrow(/at least 8/);
     await expect(auth.createUser({ ...base, role: "admin" }, { cost: 1024 })).rejects.toThrow(/Role must be/);
@@ -43,7 +42,7 @@ describe("signing in and out", () => {
 
   beforeEach(async () => {
     clock = new Date("2026-11-26T09:00:00.000Z");
-    db = openDatabase(":memory:");
+    db = await openTestDatabase();
     const auth = createAuth(db, { now: () => clock });
     await auth.createUser({ ...USERS.priya, password: PASSWORD }, { cost: 1024 });
     app = createApp({ db, now: () => clock });
@@ -86,7 +85,7 @@ describe("signing in and out", () => {
   it("stores only a hash of the session token", async () => {
     const res = await login(request(app));
     const token = decodeURIComponent(res.headers["set-cookie"][0].split(";")[0].split("=")[1]);
-    const stored = db.prepare("SELECT token_hash FROM sessions").all().map((r) => r.token_hash);
+    const stored = (await db.all("SELECT token_hash FROM sessions")).map((r) => r.token_hash);
     expect(stored).toHaveLength(1);
     expect(stored[0]).not.toBe(token);
     expect(stored[0]).toMatch(/^[0-9a-f]{64}$/);
@@ -110,7 +109,7 @@ describe("signing in and out", () => {
     expect((await agent.post("/api/auth/logout")).status).toBe(204);
     expect((await agent.get("/api/auth/me")).body.user).toBeNull();
     expect((await agent.get("/api/tickets")).status).toBe(401);
-    expect(db.prepare("SELECT COUNT(*) AS n FROM sessions").get().n).toBe(0);
+    expect((await db.get("SELECT COUNT(*) AS n FROM sessions")).n).toBe(0);
   });
 
   it("expires a session 8 hours after sign-in", async () => {
@@ -127,7 +126,7 @@ describe("signing in and out", () => {
   it("signs out a deactivated user straight away", async () => {
     const agent = request.agent(app);
     await login(agent);
-    db.prepare("UPDATE users SET active = 0 WHERE username = 'priya.n'").run();
+    await db.run("UPDATE users SET active = 0 WHERE username = 'priya.n'");
     expect((await agent.get("/api/tickets")).status).toBe(401);
     expect((await login(request(app))).status).toBe(401);
   });
@@ -143,7 +142,7 @@ describe("signing in and out", () => {
 
 describe("demo accounts", () => {
   it("are listed on the sign-in page only in demo mode", async () => {
-    const db = openDatabase(":memory:");
+    const db = await openTestDatabase();
     await seedUsers(db, { cost: 1024 });
     const demo = createApp({ db, demoAccounts: { password: DEMO_PASSWORD, usernames: DEMO_USERS.map((u) => u.username) } });
     const res = await request(demo).get("/api/auth/demo");
@@ -156,8 +155,8 @@ describe("demo accounts", () => {
   });
 
   it("let the demo requester see their own seeded tickets only", async () => {
-    const db = openDatabase(":memory:");
-    seed(db);
+    const db = await openTestDatabase();
+    await seed(db);
     await seedUsers(db, { cost: 1024 });
     const agent = request.agent(createApp({ db }));
     await agent.post("/api/auth/login").send({ username: "taylor.reid", password: DEMO_PASSWORD });

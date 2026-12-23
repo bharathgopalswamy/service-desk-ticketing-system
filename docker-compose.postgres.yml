@@ -1,0 +1,34 @@
+# The same app on PostgreSQL instead of SQLite:
+#
+#   docker compose -f docker-compose.postgres.yml up --build
+#
+# Demo credentials only (fictional data); a real deployment would set its own
+# password through a secret, not in this file.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: servicedesk
+      POSTGRES_USER: servicedesk
+      POSTGRES_PASSWORD: servicedesk-demo
+    volumes:
+      - service-desk-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U servicedesk -d servicedesk"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  service-desk:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "4000:4000"
+    environment:
+      DATABASE_URL: postgres://servicedesk:servicedesk-demo@db:5432/servicedesk
+      SEED_DEMO: "true"   # load demo tickets on first start
+
+volumes:
+  service-desk-pg:

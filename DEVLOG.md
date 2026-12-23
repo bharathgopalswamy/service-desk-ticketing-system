@@ -406,3 +406,56 @@ Agents kept solving the same problems from scratch, and requesters had no way to
 4. How do you make sure a requester never sees a staff-only article, including on their ticket's timeline?
 5. Why archive articles instead of deleting them?
 6. When would you replace the JavaScript matching with full-text search, and what would you use?
+
+---
+
+## 2026-12-23 — v0.4 (c): PostgreSQL option (same code, two databases)
+
+### What was built
+
+| Area | What | Files |
+|---|---|---|
+| Storage interface | `openDatabase()` returns the same async `get` / `all` / `run` / `exec` / `transaction` / `isUniqueViolation` / `close` for SQLite and PostgreSQL; `DATABASE_URL` picks PostgreSQL, otherwise `DATABASE_FILE` (SQLite) | `server/src/db.js` |
+| SQLite adapter | Schema and older-file upgrades moved here unchanged; one queue so a transaction never picks up another request's statement | `server/src/database/sqlite.js` |
+| PostgreSQL adapter | `pg` pool; schema with identity columns, `timestamptz`, `CHECK` constraints, `lower()` unique indexes and an append-only trigger on `ticket_events`; `?` → `$1`; numbers and times converted to what SQLite returns | `server/src/database/postgres.js` |
+| Repositories | Async; every change is one transaction that reads the ticket `FOR UPDATE` first; ticket creation and notes now also write their audit event in the same transaction | `ticketRepository.js`, `knowledgeRepository.js` |
+| Portable SQL | `RETURNING id`, `lower()` instead of `COLLATE NOCASE`, quoted camelCase aliases, `hoursBetween()` instead of `julianday` | `auth.js`, `reports.js`, `exports.js`, `seed.js`, `app.js` |
+| Server | Async routes; `/api/health` runs a query and reports the database; start-up log without the password; closes the pool on `SIGTERM` | `server/src/app.js`, `server/src/index.js` |
+| Docker | `docker-compose.postgres.yml` (app + PostgreSQL 16 with a health check) | `docker-compose.postgres.yml` |
+| Tests | Test helper opens SQLite or, with `TEST_DATABASE_URL`, a fresh PostgreSQL schema per test; +16 storage/concurrency tests (234 total; 5 PostgreSQL-only) | `server/tests/helpers.js`, `setup.js`, `database.test.js` |
+| CI | `postgres` job: all server tests + all 15 browser tests on PostgreSQL 16; Docker job also smoke-tests the image on PostgreSQL (data in PostgreSQL, survives a restart, not seeded twice) | `.github/workflows/ci.yml` |
+
+### Key concepts
+
+**Why two databases.** SQLite is a file: perfect for a demo, a reviewer's laptop and the tests. An organisation would run PostgreSQL: several app instances can share it, the database team backs it up, and Power BI can refresh from it on a schedule. Supporting both with the same code shows the app isn't tied to one product.
+
+**An adapter, not an ORM.** Each database gets a small adapter with the same five methods. The repositories still contain plain SQL that you can read, explain and paste into a BI tool. Only a few spellings changed so both databases accept them (`RETURNING id`, `lower(username) = lower(?)`, `AS "fromValue"`).
+
+**Sync to async.** `node:sqlite` is synchronous, so before this change nothing could happen between reading a ticket and updating it. The `pg` driver is asynchronous: during an `await`, another request can run. That opens a classic race: two agents both read "Assigned", both move the ticket to "In Progress", and the audit trail gets two entries.
+
+**Row locks.** On PostgreSQL each change runs in a transaction that starts with `SELECT … FROM tickets WHERE id = ? FOR UPDATE`. The second request waits until the first commits, then reads the new status, so the workflow rule rejects it with 409. On SQLite (no row locks, one shared connection) the adapter runs everything through one queue instead.
+
+**Types.** PostgreSQL has real date/time columns (`timestamptz`); `pg` returns them as `Date` objects and `COUNT(*)` as a string (it's a 64-bit integer). The adapter converts both back to what SQLite gives (ISO strings and numbers), so the API's JSON is identical and the same tests pass on both.
+
+**Constraints in the database.** The PostgreSQL schema refuses a status, priority or role the app would never write, and a trigger refuses any `UPDATE` of an audit entry. The API already validates input; the database is a second line of defence against a bug or a manual SQL fix.
+
+### Verified today
+- `npm run lint` clean · `npm test` 229 passed + 5 PostgreSQL-only skipped (234) · `npm run build` OK
+- On local PostgreSQL 16: `TEST_DATABASE_URL=… npm run test:server` 182/182 (all server tests) · `DATABASE_URL=… npm run test:e2e` 15/15 in Chromium (the demo data was in PostgreSQL afterwards)
+- Without `FOR UPDATE`, the parallel-notes test fails on PostgreSQL (a lost `updated_at`); without the SQLite queue, the open-transaction test fails. The two-identical-status-changes test passed even without the lock in local runs (the requests didn't overlap closely enough), so it guards the rule but doesn't prove the lock by itself.
+- `npm run seed`, `npm run create-user` (and a duplicate username in different case → refused) and the server against PostgreSQL by hand; `SIGTERM` closes the pool and the process exits.
+- A SQLite file created by `main`'s code opens with the new code, keeps its data and isn't re-seeded (the live demo's situation).
+- Not verified locally: the Docker images (Docker Hub is blocked in this environment); covered by the CI `docker` job.
+
+### Not done / limits
+- Each table is defined twice (SQLite and PostgreSQL schemas); CI running the full suite on both is the guard against drift. The next schema change should introduce numbered migrations.
+- No data copy from an existing SQLite file to PostgreSQL (fresh databases only).
+- The Render demo stays on SQLite; moving it to PostgreSQL is a hosting decision.
+
+### Practice questions
+1. Why support both SQLite and PostgreSQL instead of picking one? When would you choose each?
+2. What changed when the database calls became asynchronous, and what race condition did that create?
+3. What does `SELECT … FOR UPDATE` do, and when is the lock released?
+4. SQLite has no row locks. How does the app keep its transactions safe there?
+5. Why convert PostgreSQL's `timestamptz` and `bigint` values in the adapter instead of in each repository?
+6. The API already validates input. Why add `CHECK` constraints and an append-only trigger in the database as well?

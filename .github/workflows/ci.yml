@@ -43,6 +43,47 @@ jobs:
             test-results/
           retention-days: 7
 
+  postgres:
+    # The same server tests and browser tests, on PostgreSQL instead of SQLite.
+    # Each server test gets its own schema in this database (dropped after it);
+    # the browser tests use the default schema with the demo data.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: servicedesk
+          POSTGRES_USER: servicedesk
+          POSTGRES_PASSWORD: ci-only-password
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U servicedesk -d servicedesk"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      PG_URL: postgres://servicedesk:ci-only-password@localhost:5432/servicedesk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Server tests on PostgreSQL
+        run: TEST_DATABASE_URL="$PG_URL" npm run test:server
+      - run: npx playwright install --with-deps chromium
+      - name: Browser tests on PostgreSQL
+        run: DATABASE_URL="$PG_URL" npm run test:e2e
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-postgres
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+
   docker:
     runs-on: ubuntu-latest
     needs: test
@@ -65,3 +106,28 @@ jobs:
           curl -sf -b jar 'localhost:4000/api/kb/articles?q=printer' | grep -q 'Printer jams again and again'
           # The shared SLA calendar code is in the image (business hours published).
           curl -sf localhost:4000/api/meta | grep -q '"timeZone":"America/Halifax"'
+          curl -sf localhost:4000/api/health | grep -q '"database":"sqlite"'
+      - name: Smoke test container on PostgreSQL
+        run: |
+          docker network create sd-net
+          docker run -d --name pg --network sd-net -e POSTGRES_PASSWORD=ci-only-password postgres:16-alpine
+          for i in $(seq 1 30); do docker exec pg pg_isready -U postgres && break; sleep 1; done
+          docker run -d --name sd-pg --network sd-net -p 4001:4000 -e SEED_DEMO=true \
+            -e DATABASE_URL=postgres://postgres:ci-only-password@pg:5432/postgres service-desk
+          for i in $(seq 1 30); do curl -sf localhost:4001/api/health && break; sleep 1; done
+          curl -sf localhost:4001/api/health | grep -q '"database":"postgres"'
+          curl -sf -c jar-pg -H 'Content-Type: application/json' \
+            -d '{"username":"team.lead","password":"demo1234"}' localhost:4001/api/auth/login
+          curl -sf -b jar-pg localhost:4001/api/reports/summary | grep -q '"total":'
+          curl -sf -b jar-pg 'localhost:4001/api/kb/articles?q=printer' | grep -q 'Printer jams again and again'
+          curl -sf -b jar-pg localhost:4001/api/exports/tickets.csv | head -c 40 | grep -q 'ticket_id,title,category'
+          # The demo data is in PostgreSQL, not in a file inside the container.
+          test "$(docker exec pg psql -U postgres -tAc 'SELECT COUNT(*) > 0 FROM tickets')" = t
+          # Restarting the app keeps the data and doesn't seed it twice.
+          before=$(docker exec pg psql -U postgres -tAc 'SELECT COUNT(*) FROM tickets')
+          docker restart sd-pg
+          for i in $(seq 1 30); do curl -sf localhost:4001/api/health && break; sleep 1; done
+          test "$(docker exec pg psql -U postgres -tAc 'SELECT COUNT(*) FROM tickets')" = "$before"
+      - name: Container logs on failure
+        if: failure()
+        run: docker logs sd-pg || true

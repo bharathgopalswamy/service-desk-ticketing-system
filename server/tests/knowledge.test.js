@@ -10,7 +10,7 @@ import { openDatabase } from "../src/db.js";
 import { createReports } from "../src/reports.js";
 import { DEMO_ARTICLES, seed, seedKnowledge } from "../src/seed.js";
 import { createKnowledgeRepository } from "../src/knowledgeRepository.js";
-import { setup } from "./helpers.js";
+import { openTestDatabase, setup } from "./helpers.js";
 
 const article = (overrides = {}) => ({
   id: 1, title: "Printer jams again and again", category: "Hardware", status: "published", linkCount: 0,
@@ -290,8 +290,8 @@ describe("knowledge base through the API", () => {
 
     // A closed ticket: the article remembers its source but no link is added.
     const repo = createKnowledgeRepository(db);
-    db.prepare("UPDATE tickets SET status = 'Closed' WHERE id = ?").run(ticketId);
-    const fromClosed = repo.create({ ...NEW_ARTICLE, sourceTicketId: ticketId }, "priya.n");
+    await db.run("UPDATE tickets SET status = 'Closed' WHERE id = ?", [ticketId]);
+    const fromClosed = await repo.create({ ...NEW_ARTICLE, sourceTicketId: ticketId }, "priya.n");
     expect(fromClosed).toMatchObject({ sourceTicketId: ticketId, linkCount: 0 });
   });
 
@@ -318,26 +318,27 @@ describe("knowledge base through the API", () => {
 });
 
 describe("knowledge base on empty and older databases", () => {
-  it("the report has no link rate before anything is resolved", () => {
-    const db = openDatabase(":memory:");
-    expect(createReports(db).summary().knowledge).toEqual({
+  it("the report has no link rate before anything is resolved", async () => {
+    const db = await openTestDatabase();
+    expect((await createReports(db).summary()).knowledge).toEqual({
       articles: 0, resolvedWithArticle: 0, linkedResolutionPercent: null, topArticles: [],
     });
   });
 
-  it("a database from before the knowledge base gets the new tables on start-up, with its data untouched", () => {
+  // SQLite only (a file from an older version), whichever database the suite runs on.
+  it("a SQLite database from before the knowledge base gets the new tables on start-up, with its data untouched", async () => {
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "sd-kb-")), "old.db");
-    const old = openDatabase(file);
-    seed(old, { now: new Date("2026-12-01T12:00:00Z") });
-    old.exec("DROP TABLE ticket_articles; DROP TABLE kb_articles;"); // as main's v0.4a database was
-    const events = old.prepare("SELECT COUNT(*) AS n FROM ticket_events").get().n;
-    old.close();
+    const old = await openDatabase(file);
+    await seed(old, { now: new Date("2026-12-01T12:00:00Z") });
+    await old.exec("DROP TABLE ticket_articles; DROP TABLE kb_articles;"); // as main's v0.4a database was
+    const events = (await old.get("SELECT COUNT(*) AS n FROM ticket_events")).n;
+    await old.close();
 
-    const db = openDatabase(file);
-    expect(db.prepare("SELECT COUNT(*) AS n FROM ticket_events").get().n).toBe(events);
-    expect(db.prepare("SELECT COUNT(*) AS n FROM kb_articles").get().n).toBe(0);
-    expect(seedKnowledge(db)).toBe(DEMO_ARTICLES.length);
-    db.close();
+    const db = await openDatabase(file);
+    expect((await db.get("SELECT COUNT(*) AS n FROM ticket_events")).n).toBe(events);
+    expect((await db.get("SELECT COUNT(*) AS n FROM kb_articles")).n).toBe(0);
+    expect(await seedKnowledge(db)).toBe(DEMO_ARTICLES.length);
+    await db.close();
   });
 });
 
@@ -346,36 +347,36 @@ describe("demo knowledge base", () => {
   let db;
   let kb;
 
-  beforeEach(() => {
-    db = openDatabase(":memory:");
-    seed(db, { now });
-    seedKnowledge(db, { now });
+  beforeEach(async () => {
+    db = await openTestDatabase();
+    await seed(db, { now });
+    await seedKnowledge(db, { now });
     kb = createKnowledgeRepository(db);
   });
 
-  it("loads every demo article, one of them archived, with fictional authors from the demo staff", () => {
-    const all = kb.list();
+  it("loads every demo article, one of them archived, with fictional authors from the demo staff", async () => {
+    const all = await kb.list();
     expect(all).toHaveLength(DEMO_ARTICLES.length);
     expect(all.filter((a) => a.status === "archived")).toHaveLength(1);
     expect(new Set(all.map((a) => a.audience))).toEqual(new Set(["public", "internal"]));
   });
 
-  it("links articles to demo tickets after those tickets' last change, never in the future", () => {
-    const links = db.prepare(`
-      SELECT ta.linked_at, t.created_at FROM ticket_articles ta JOIN tickets t ON t.id = ta.ticket_id`).all();
+  it("links articles to demo tickets after those tickets' last change, never in the future", async () => {
+    const links = (await db.all(`
+      SELECT ta.linked_at, t.created_at FROM ticket_articles ta JOIN tickets t ON t.id = ta.ticket_id`));
     expect(links.length).toBeGreaterThanOrEqual(3);
     for (const link of links) {
       expect(link.linked_at > link.created_at).toBe(true);
       expect(Date.parse(link.linked_at)).toBeLessThanOrEqual(now.getTime());
     }
     // Every link has its audit event.
-    const events = db.prepare("SELECT COUNT(*) AS n FROM ticket_events WHERE type = 'article_linked'").get().n;
+    const events = (await db.get("SELECT COUNT(*) AS n FROM ticket_events WHERE type = 'article_linked'")).n;
     expect(events).toBe(links.length);
   });
 
-  it("suggests the right demo article for the open Wi-Fi and printer tickets", () => {
-    const tickets = db.prepare("SELECT id, title, description, category FROM tickets").all();
-    const current = kb.list({ includeArchived: false });
+  it("suggests the right demo article for the open Wi-Fi and printer tickets", async () => {
+    const tickets = (await db.all("SELECT id, title, description, category FROM tickets"));
+    const current = await kb.list({ includeArchived: false });
     const top = (title) => {
       const ticket = tickets.find((t) => t.title.startsWith(title));
       return suggestArticles(ticket, current)[0]?.article.title;
@@ -385,8 +386,8 @@ describe("demo knowledge base", () => {
     expect(top("New hire")).toBe("New account says 'user not provisioned'");
   });
 
-  it("the demo report shows the knowledge base in use", () => {
-    const { knowledge } = createReports(db, { now: () => now }).summary();
+  it("the demo report shows the knowledge base in use", async () => {
+    const { knowledge } = await createReports(db, { now: () => now }).summary();
     expect(knowledge.articles).toBe(DEMO_ARTICLES.length - 1);
     expect(knowledge.resolvedWithArticle).toBe(2);
     expect(knowledge.topArticles.length).toBeGreaterThan(0);

@@ -1,12 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { openDatabase } from "../src/db.js";
 import { seed, seedUsers } from "../src/seed.js";
 import { createReports } from "../src/reports.js";
 import {
   EVENT_COLUMNS, TICKET_COLUMNS, actorColumns, createExports, csvCell, localDate,
   resolutionSlaStatus, responseSlaStatus, toCsv,
 } from "../src/exports.js";
-import { setup } from "./helpers.js";
+import { openTestDatabase, setup } from "./helpers.js";
 
 /** Small RFC 4180 reader for checking our own output (handles quotes and CRLF). */
 export function parseCsv(text) {
@@ -116,11 +115,11 @@ describe.each([
   let summary;
 
   beforeEach(async () => {
-    db = openDatabase(":memory:");
-    seed(db, { now: seededAt });
+    db = await openTestDatabase();
+    await seed(db, { now: seededAt });
     await seedUsers(db, { cost: 1024 });
-    rows = createExports(db, { now: () => now }).tickets();
-    summary = createReports(db, { now: () => now }).summary();
+    rows = await createExports(db, { now: () => now }).tickets();
+    summary = await createReports(db, { now: () => now }).summary();
     if (laterHours) expect(summary.breached).toBeGreaterThan(0);
   });
 
@@ -151,9 +150,9 @@ describe.each([
     expect(countBy("status")).toEqual(summary.byStatus);
   });
 
-  it("exports every audit event without notes or requester names", () => {
-    const events = createExports(db, { now: () => now }).events();
-    const total = db.prepare("SELECT COUNT(*) AS n FROM ticket_events").get().n;
+  it("exports every audit event without notes or requester names", async () => {
+    const events = await createExports(db, { now: () => now }).events();
+    const total = (await db.get("SELECT COUNT(*) AS n FROM ticket_events")).n;
     expect(events).toHaveLength(total);
     const ticketIds = new Set(rows.map((r) => r.ticket_id));
     for (const e of events) {

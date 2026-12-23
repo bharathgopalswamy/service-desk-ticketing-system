@@ -218,27 +218,29 @@ describe("business hours through the API", () => {
   });
 });
 
-describe("upgrading a database from before business hours", () => {
-  it("keeps existing tickets on 24×7 so their deadlines don't change", () => {
-    const db = openDatabase(":memory:");
+// SQLite only: PostgreSQL databases start at the current schema (nothing to upgrade).
+describe("upgrading a SQLite database from before business hours", () => {
+  it("keeps existing tickets on 24×7 so their deadlines don't change", async () => {
+    const db = await openDatabase(":memory:");
     const repo = createTicketRepository(db, { now: () => new Date("2026-12-04T20:30:00Z") });
-    const old = repo.create({
+    const old = await repo.create({
       title: "Old ticket from v0.3b", description: "Created before business hours existed.",
       category: "Other", requesterEmail: "a@example.edu", impact: "Medium", urgency: "Medium",
     });
     // Make the database look like v0.3b: no sla_calendar column, 24×7 deadline.
-    db.exec("ALTER TABLE tickets DROP COLUMN sla_calendar");
-    db.prepare("UPDATE tickets SET resolve_due_at = ? WHERE id = ?").run("2026-12-05T20:30:00.000Z", old.id);
+    await db.exec("ALTER TABLE tickets DROP COLUMN sla_calendar");
+    await db.run("UPDATE tickets SET resolve_due_at = ? WHERE id = ?", ["2026-12-05T20:30:00.000Z", old.id]);
 
-    expect(migrate(db)).toBe(true);
-    expect(repo.getById(old.id)).toMatchObject({ slaCalendar: "24x7", resolveDueAt: "2026-12-05T20:30:00.000Z" });
-    expect(migrate(db)).toBe(false);
+    expect(migrate(db.raw)).toBe(true);
+    expect(await repo.getById(old.id)).toMatchObject({ slaCalendar: "24x7", resolveDueAt: "2026-12-05T20:30:00.000Z" });
+    expect(migrate(db.raw)).toBe(false);
 
     // New tickets use business hours.
-    const fresh = repo.create({
+    const fresh = await repo.create({
       title: "New ticket after upgrade", description: "Created after the upgrade ran.",
       category: "Other", requesterEmail: "a@example.edu", impact: "Medium", urgency: "Medium",
     });
     expect(fresh.slaCalendar).toBe("business");
+    await db.close();
   });
 });
