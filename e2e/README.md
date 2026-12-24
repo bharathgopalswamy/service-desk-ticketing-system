@@ -1,6 +1,6 @@
 # Browser tests (Playwright)
 
-`npm run test:e2e` builds the dashboard, starts the real server with demo data on an in-memory database (port 4173), and drives it in Chromium.
+`npm run test:e2e` builds the dashboard, starts the real server with demo data on an in-memory database (port 4173), and drives it in Chromium. With `DATABASE_URL` set (postgres://…, an empty database), the same server runs on PostgreSQL instead; CI runs the suite both ways.
 
 | Test | What it proves |
 |---|---|

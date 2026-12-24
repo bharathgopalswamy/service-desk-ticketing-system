@@ -153,23 +153,23 @@ export function actorColumns(actor, roles) {
  */
 export function createExports(db, { now = () => new Date(), timeZone = SERVICE_DESK_HOURS.timeZone } = {}) {
   /** Ticket rows created between two local dates (inclusive), oldest first. */
-  function ticketRowsInRange({ from, to } = {}) {
-    return db.prepare("SELECT * FROM tickets ORDER BY id").all().filter((row) => {
+  async function ticketRowsInRange({ from, to } = {}) {
+    return (await db.all("SELECT * FROM tickets ORDER BY id")).filter((row) => {
       const day = localDate(row.created_at, timeZone);
       return (!from || day >= from) && (!to || day <= to);
     });
   }
 
-  function tickets(range = {}) {
+  async function tickets(range = {}) {
     const current = now();
     // Reopened = moved from Resolved back to In Progress (from the audit trail).
     const reopens = new Map(
-      db.prepare(`
+      (await db.all(`
         SELECT ticket_id AS id, COUNT(*) AS n FROM ticket_events
         WHERE type = 'status_change' AND from_value = 'Resolved' AND to_value = 'In Progress'
-        GROUP BY ticket_id`).all().map((r) => [r.id, r.n])
+        GROUP BY ticket_id`)).map((r) => [r.id, r.n])
     );
-    return ticketRowsInRange(range).map((row) =>
+    return (await ticketRowsInRange(range)).map((row) =>
       ticketExportRow(row, { now: current, timeZone, reopenCount: reopens.get(row.id) ?? 0 })
     );
   }
@@ -182,14 +182,15 @@ export function createExports(db, { now = () => new Date(), timeZone = SERVICE_D
    * Staff are named (workload reports need that); anything a requester did
    * is shown with actor_role "requester" and no name.
    */
-  function events(range = {}) {
-    const ids = new Set(ticketRowsInRange(range).map((row) => row.id));
+  async function events(range = {}) {
+    const ids = new Set((await ticketRowsInRange(range)).map((row) => row.id));
     const roles = new Map(
-      db.prepare("SELECT username, role FROM users").all().map((u) => [u.username.toLowerCase(), u.role])
+      (await db.all("SELECT username, role FROM users")).map((u) => [u.username.toLowerCase(), u.role])
     );
-    return db.prepare(`
+    const rows = await db.all(`
       SELECT id, ticket_id, type, from_value, to_value, actor, created_at
-      FROM ticket_events ORDER BY id`).all()
+      FROM ticket_events ORDER BY id`);
+    return rows
       .filter((e) => ids.has(e.ticket_id))
       .map((e) => ({
         event_id: e.id,

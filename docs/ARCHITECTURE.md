@@ -2,7 +2,7 @@
 
 ## Overview
 
-A single Node.js service exposes a REST API and serves a React single-page dashboard. Data lives in SQLite. Business rules (priority, SLA, workflow) are plain functions with no framework dependencies, so they are easy to test and to explain.
+A single Node.js service exposes a REST API and serves a React single-page dashboard. Data lives in SQLite by default, or in PostgreSQL when `DATABASE_URL` is set (see [Two databases](#two-databases-sqlite-or-postgresql)); the rest of the code doesn't know which. Business rules (priority, SLA, workflow) are plain functions with no framework dependencies, so they are easy to test and to explain.
 
 ```mermaid
 flowchart LR
@@ -16,20 +16,22 @@ flowchart LR
     KR[Knowledge repository<br/>knowledgeRepository.js]
     RP[Reports + CSV exports<br/>reports.js · exports.js]
     D[Domain rules<br/>sla.js · workflow.js · permissions.js · knowledge.js]
+    A[Storage interface<br/>db.js → database/sqlite.js or database/postgres.js]
   end
-  DB[(SQLite<br/>tickets · ticket_events<br/>users · sessions<br/>kb_articles · ticket_articles)]
+  DB[(SQLite or PostgreSQL<br/>tickets · ticket_events<br/>users · sessions<br/>kb_articles · ticket_articles)]
 
   UI -- "fetch /api/*  (HttpOnly session cookie)" --> S
   S --> R
-  S --> DB
+  S --> A
   R --> D
   R --> TR
   R --> RP
   R --> KR
-  KR --> DB
+  KR --> A
   TR --> D
-  TR --> DB
-  RP --> DB
+  TR --> A
+  RP --> A
+  A --> DB
 ```
 
 In development, Vite serves the dashboard on port 5173 and proxies `/api` to the API on port 4000. In production (and in Docker), Express serves the built files from `client/dist`, so there is one process and one port.
@@ -40,7 +42,8 @@ In development, Vite serves the dashboard on port 5173 and proxies `/api` to the
 |---|---|---|
 | Domain | `server/src/domain/sla.js`, `workflow.js`, `permissions.js`, `knowledge.js` | Priority matrix, SLA targets, breach logic, allowed status transitions, who may do what, knowledge-base matching and ranking. Pure functions. |
 | Auth | `server/src/auth.js` | Password hashing (scrypt), users, sessions, sign-in throttle, cookie parsing. |
-| Data access | `server/src/ticketRepository.js`, `knowledgeRepository.js`, `reports.js`, `exports.js`, `db.js` | All SQL. Parameterised queries only. Writes an audit event for every change. |
+| Data access | `server/src/ticketRepository.js`, `knowledgeRepository.js`, `reports.js`, `exports.js` | All SQL, written once for both databases. Parameterised queries only. Every change runs in a transaction and writes its audit event in it. |
+| Storage | `server/src/db.js`, `database/sqlite.js`, `database/postgres.js` | Opens SQLite or PostgreSQL and gives both the same async interface (`get`, `all`, `run`, `transaction`). Schemas, SQLite upgrades, PostgreSQL type conversion. |
 | HTTP | `server/src/app.js` | Session lookup, CSRF check, routes, Zod validation, permission checks, error handling (`TicketError` / `AuthError` → status code, everything else → generic 500). |
 | UI | `client/src/` | Sign-in page and pages for queue, ticket detail, new ticket and reports. `api.js` wraps fetch and reports an ended session; `sla.js` computes countdown state. The pages show actions from each ticket's `permissions`. |
 
@@ -143,7 +146,7 @@ sequenceDiagram
   participant B as Browser
   participant A as app.js
   participant U as auth.js
-  participant DB as SQLite
+  participant DB as Database
   B->>A: POST /api/auth/login {username, password}
   A->>U: throttle.check(username) (429 after 5 failures in 15 min)
   U->>DB: SELECT user WHERE username = ? AND active = 1
@@ -218,7 +221,7 @@ sequenceDiagram
   participant A as Agent
   participant R as ticketRepository
   participant S as domain/sla.js
-  participant DB as SQLite
+  participant DB as Database
   A->>R: status On Hold + reason
   R->>DB: BEGIN · status, on_hold_since = now · events status_change + sla_paused · COMMIT
   Note over DB: clock frozen: breach and "time left" are measured at on_hold_since
@@ -266,7 +269,7 @@ The Reports page answers a fixed set of questions. For anything else (trends by 
 flowchart LR
   U[Reports page<br/>Export data card] -- "GET /api/exports/tickets.csv?from=&to=" --> G[staff check +<br/>Zod date validation]
   G --> X[exports.js]
-  X -- "SELECT * FROM tickets" --> DB[(SQLite)]
+  X -- "SELECT * FROM tickets" --> DB[(Database)]
   X -- "same rules as the API:<br/>isResolutionBreached, SLA_TARGETS" --> D[domain/sla.js]
   X --> C["toCsv(): RFC 4180,<br/>formula-safe cells, BOM"]
   C --> F[service-desk-tickets.csv<br/>service-desk-ticket-events.csv]
@@ -280,6 +283,45 @@ flowchart LR
 - **Safe CSV.** RFC 4180 quoting, CRLF, a UTF-8 byte-order mark for Excel, and a leading `'` on text starting with `= + - @`, tab or CR (CSV/formula injection). `Cache-Control: no-store`, and `X-Row-Count` for scripts.
 - **Download by link.** The dashboard uses plain `<a href download>` links, so the browser sends the session cookie and saves the file under the name the server gives (`Content-Disposition`); no blob handling in JavaScript.
 
+## Two databases: SQLite or PostgreSQL
+
+The app runs on **SQLite** by default (one file, nothing to install: reviewers, the browser tests and the Render demo use it) or on **PostgreSQL** when `DATABASE_URL` is set, which is what an organisation would run: several app instances can share it, it is backed up and monitored by the database team, and Power BI can refresh from it on a schedule.
+
+```mermaid
+flowchart LR
+  subgraph App["Repositories, reports, exports, auth (SQL written once)"]
+    Q["db.get / all / run<br/>db.transaction(tx => …)<br/>? placeholders"]
+  end
+  Q --> I{DATABASE_URL set?}
+  I -- no --> SL["database/sqlite.js<br/>node:sqlite (synchronous)<br/>one queue for all statements"]
+  I -- yes --> PG["database/postgres.js<br/>pg connection pool<br/>? → $1, $2 · types converted"]
+  SL --> F[(SQLite file<br/>or :memory:)]
+  PG --> P[(PostgreSQL 16)]
+```
+
+**One interface.** `openDatabase()` in `db.js` returns an object with the same async methods for both: `get`, `all`, `run`, `exec`, `transaction(fn)`, `isUniqueViolation(error)` and `close()`. Repositories never import a database driver, so every query, rule and test is shared.
+
+**SQL both databases understand.** The queries were adjusted once so they run unchanged on both:
+
+| SQLite-only form (before) | Portable form (now) |
+|---|---|
+| `result.lastInsertRowid` | `INSERT … RETURNING id` |
+| `username = ? COLLATE NOCASE` | `lower(username) = lower(?)`; PostgreSQL has unique indexes on `lower(username)` and `lower(email)` |
+| `julianday(a) - julianday(b)` | `hoursBetween(db, a, b)` in `db.js` (`EXTRACT(EPOCH …)` on PostgreSQL) |
+| `AS fromValue` | `AS "fromValue"` (PostgreSQL folds unquoted names to lower case) |
+| `?` placeholders | kept; the PostgreSQL adapter numbers them (`$1`, `$2`), skipping quoted text |
+
+**Same answers from both.** PostgreSQL stores times as `timestamptz` (real date/time values for SQL and Power BI), but the adapter reads them back as the same ISO strings SQLite stores (`2026-12-23T19:44:00.000Z`), and turns `COUNT`/`SUM`/`ROUND` results (which `pg` returns as strings) into numbers. The API's JSON is identical on both, which the test suite checks by running every server test on each.
+
+**Transactions and concurrent changes.** With the old synchronous driver nothing could happen between reading a ticket and updating it. With an async interface, two requests can interleave, so every change now runs in `db.transaction()`:
+
+- *PostgreSQL:* the change first reads the ticket with `SELECT … FOR UPDATE`, which locks that row until `COMMIT`. A second change to the same ticket waits, then sees the new status. Two agents pressing "Start work" at the same moment give one 200 and one 409, with one audit entry; twelve notes sent at once are all kept and `updated_at` is the last one.
+- *SQLite:* there are no row locks, and one connection is shared, so a statement from another request sent while a transaction waits on an `await` would silently become part of it (and roll back with it). The adapter puts every statement and transaction in one queue: a transaction holds the queue until it finishes. Tests check both behaviours.
+
+**Schema.** SQLite keeps its schema and the in-code upgrades for older files (the live demo's database keeps working; nothing changes for it). PostgreSQL databases start at the current schema (`POSTGRES_SCHEMA` in `database/postgres.js`, created with `IF NOT EXISTS` under an advisory lock so two instances starting together don't race) and add what SQLite can't easily: `CHECK` constraints on every list of allowed values (status, priority, impact, role, audience…), identity columns, and a trigger that makes `ticket_events` append-only (`UPDATE` is refused; rows go only with their ticket).
+
+**Configuration.** `DATABASE_URL` wins over `DATABASE_FILE`. The start-up log names the database without the password (`describeTarget`). `/api/health` runs a query and reports `"database": "sqlite"` or `"postgres"`. On `SIGTERM` (Docker, Render) the server stops taking requests and closes the pool. `npm run seed` and `npm run create-user` use the same setting.
+
 ## Key decisions
 
 | Decision | Why | Trade-off / next step |
@@ -290,9 +332,12 @@ flowchart LR
 | Calendar code shared by API and dashboard (`shared/`), no date library | One implementation, tested once; `Intl` already knows time-zone rules | The holiday list is code, not data an admin can edit; it needs a yearly update |
 | Lateness shown in clock time, time left in SLA time | "Breached 2 h ago" matches the timestamps; "6 h left" matches the working time an agent has | Two kinds of duration on one screen, so the business-hours label says "outside hours" when the clock is stopped |
 | On Hold pauses the clock by moving the stored deadline on resume | One deadline column for reports; resolved tickets keep a fixed answer; the audit trail shows each move | Two extra columns to keep consistent, so status changes now run in a transaction |
-| Schema upgrade in code (`migrate()`), replayed from the audit trail | The live demo and local databases keep working without a manual step | No migration tool yet; a numbered-migration approach (like Flyway) fits once PostgreSQL arrives |
+| Schema upgrade in code (`migrate()`), replayed from the audit trail | The live demo and local databases keep working without a manual step | SQLite only; PostgreSQL starts at the current schema. The next schema change should add numbered migrations for both (like Flyway) |
 | Append-only audit table | Who-did-what-when is required for escalations and SLA reviews | Grows over time; would need archiving at scale |
-| SQLite via built-in `node:sqlite` | Zero setup for reviewers; real SQL for reporting | Single-writer; PostgreSQL is the next step for multi-user deployments |
+| SQLite by default, PostgreSQL with `DATABASE_URL` | Zero setup for reviewers and the free demo; PostgreSQL for a shared, multi-instance deployment and scheduled Power BI refresh | Two schemas to keep in step (each table is defined twice); the full suite runs on both in CI to catch drift |
+| One async storage interface, SQL written once (no ORM) | Every query stays readable SQL that can be pasted into a BI tool; the repositories don't know the driver | A few portable spellings (`RETURNING id`, `lower()`, quoted aliases) instead of each database's shortest form |
+| `SELECT … FOR UPDATE` inside each change on PostgreSQL; one queue on SQLite | Status rules ("Assigned → In Progress only once") stay true when two people act at the same moment | Changes to the same ticket wait for each other (milliseconds); SQLite also serialises unrelated requests, fine for one small desk |
+| `timestamptz` in PostgreSQL, returned as ISO strings | Proper types for SQL and Power BI; identical API output on both databases | Millisecond precision only (what the app writes anyway) |
 | Injected clock (`now()`) | Tests can simulate hours passing in milliseconds | Slightly more plumbing in the repository |
 | No chart library | The report only needs bar charts of counts; keeps the bundle small | Richer analytics go through the CSV export into Power BI |
 | CSV export with SLA results precomputed by the app (not raw tables + DAX rules) | BI numbers can't drift from the app's own rules; the tests reconcile them with the Reports page | `resolution_sla` for open tickets is a snapshot at export time; a scheduled refresh would need a hosted database (PostgreSQL option) |
@@ -320,7 +365,9 @@ flowchart LR
 - **Role tests** — the permission rules as pure functions, then through the API: requesters limited to their own tickets (404 for others), agents only self-assign and only work their own tickets, leads reassign, assignees must be active staff (`server/tests/roles.test.js`). The older API and SLA tests sign in as a lead or agent through a shared helper (`server/tests/helpers.js`).
 - **Export tests** — CSV quoting and formula protection (read back with a small RFC 4180 parser), every SLA status, local dates across daylight saving, requesters not named, the export reconciling with the Reports page on demo data, staff-only access, date-range filtering and file names, invalid ranges refused, reopen counts (`server/tests/exports.test.js`). Client tests cover the export links and the backwards-range message.
 - **Knowledge base tests** — word normalisation (stopwords, plurals, "Wi-Fi", accents), field weights, the category bonus only with a word match, ranking and ties, suggestions threshold, permission rules; through the API: requesters only ever get public, current articles (search, by id, linked list, timeline), validation, versioned edits, lead-only archive, archived articles leave search and suggestions, link/unlink audit events, 409 for duplicate, archived and Closed, write-from-ticket links back, the report's link rate; plus an older database gaining the tables and the demo articles suggesting the right fix for demo tickets (`server/tests/knowledge.test.js`). Client tests cover routing, search, archive/restore, the pre-filled editor, linking a suggestion and the New ticket suggestions; 4 Playwright tests cover the agent → requester journey, self-service, write-from-ticket and phone width.
+- **Storage tests** — choosing the database from the environment, no password in logs, placeholder numbering, rows/counts/ids identical on both, rollback of a failed transaction, a statement from another request never joining an open SQLite transaction, unique-key violations recognised on both; two identical status changes at once (one 200, one 409, one audit entry), twelve parallel notes, a double link (one 201, one 409); on PostgreSQL also `timestamptz` columns, the append-only trigger, case-insensitive unique usernames, `CHECK` constraints and re-opening an existing schema (`server/tests/database.test.js`). Removing `FOR UPDATE` makes the parallel-notes test fail on PostgreSQL; removing the SQLite queue makes the open-transaction test fail.
+- **Both databases** — `npm test` runs on SQLite; with `TEST_DATABASE_URL` set, `npm run test:server` runs every server test on PostgreSQL, each test in its own schema (dropped afterwards). Tests about upgrading old SQLite files always use SQLite.
 - **Seed test** — demo data follows the same workflow rules as real use.
 - **Component tests (React Testing Library)** — queue rendering and filtering, only-allowed actions on the ticket page, resolution note requirement, live priority preview on the create form; sign-in (demo button, wrong password, session ended), navigation per role, and the ticket page for a requester, an agent on someone else's ticket, an agent taking a ticket and a lead assigning from the staff list. `fetch` is mocked.
 - **Browser tests (Playwright)** — the real server with demo data in Chromium: each role's main journey, the API refusing what the UI hides, downloading both CSV exports from the Reports page (row count matches the report), and no horizontal scrolling at 390 px. Any console error fails a test (`e2e/`).
-- **CI** — lint, tests and build on every push/PR; the browser tests; then a Docker build and a container smoke test that signs in with a demo account.
+- **CI** — lint, tests and build on every push/PR; the browser tests; a `postgres` job that runs all server tests and all browser tests against a PostgreSQL 16 service; then a Docker build with two container smoke tests: SQLite, and the same image with `DATABASE_URL` pointing at a PostgreSQL container (demo data lands in PostgreSQL, survives a restart and isn't seeded twice).

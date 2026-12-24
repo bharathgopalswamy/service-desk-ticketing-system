@@ -1,6 +1,6 @@
 {
   "name": "service-desk-ticketing-system",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -14,12 +14,14 @@
     "start": "node --no-warnings server/src/index.js",
     "seed": "node --no-warnings server/src/seed.js",
     "test": "vitest run",
+    "test:server": "vitest run --project server",
     "lint": "eslint .",
     "create-user": "node --no-warnings server/src/createUser.js",
     "test:e2e": "playwright test"
   },
   "dependencies": {
     "express": "^5.3.0",
+    "pg": "^8.23.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zod": "^4.6.7"

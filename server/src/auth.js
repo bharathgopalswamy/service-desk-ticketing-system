@@ -54,7 +54,11 @@ function toUser(row) {
   return { id: row.id, username: row.username, displayName: row.display_name, email: row.email, role: row.role };
 }
 
-/** Users and sessions. Parameterised SQL only, like the ticket repository. */
+/**
+ * Users and sessions. Parameterised SQL only, like the ticket repository.
+ * Usernames and emails are compared without case (lower() on both sides),
+ * the same in SQLite and PostgreSQL.
+ */
 export function createAuth(db, { now = () => new Date(), sessionHours = SESSION_HOURS } = {}) {
   async function createUser({ username, displayName, email, role, password }, { cost } = {}) {
     if (!/^[a-z0-9._-]{2,40}$/i.test(username ?? "")) {
@@ -64,66 +68,71 @@ export function createAuth(db, { now = () => new Date(), sessionHours = SESSION_
     if (typeof password !== "string" || password.length < MIN_PASSWORD_LENGTH) {
       throw new AuthError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`, 400);
     }
-    const taken = db.prepare("SELECT 1 FROM users WHERE username = ? OR email = ?").get(username, email);
-    if (taken) throw new AuthError("A user with that username or email already exists.", 409);
+    const duplicate = new AuthError("A user with that username or email already exists.", 409);
+    const taken = await db.get("SELECT 1 AS taken FROM users WHERE lower(username) = lower(?) OR lower(email) = lower(?)", [username, email]);
+    if (taken) throw duplicate;
 
     const passwordHash = await hashPassword(password, { cost });
-    const result = db
-      .prepare(`INSERT INTO users (username, display_name, email, role, password_hash, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)`)
-      .run(username, displayName || username, email, role, passwordHash, now().toISOString());
-    return getUser(Number(result.lastInsertRowid));
+    try {
+      const { id } = await db.get(`
+        INSERT INTO users (username, display_name, email, role, password_hash, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        RETURNING id`, [username, displayName || username, email, role, passwordHash, now().toISOString()]);
+      return getUser(id);
+    } catch (error) {
+      // Someone took the name while the password was being hashed: the unique index decides.
+      if (db.isUniqueViolation(error)) throw duplicate;
+      throw error;
+    }
   }
 
-  function getUser(id) {
-    return toUser(db.prepare("SELECT * FROM users WHERE id = ?").get(id));
+  async function getUser(id) {
+    return toUser(await db.get("SELECT * FROM users WHERE id = ?", [id]));
   }
 
-  function findActiveStaff(username) {
+  async function findActiveStaff(username) {
     return toUser(
-      db.prepare("SELECT * FROM users WHERE username = ? AND active = 1 AND role IN ('agent', 'lead')").get(username)
+      await db.get("SELECT * FROM users WHERE lower(username) = lower(?) AND active = 1 AND role IN ('agent', 'lead')", [username])
     );
   }
 
-  function listStaff() {
-    return db
-      .prepare("SELECT * FROM users WHERE active = 1 AND role IN ('agent', 'lead') ORDER BY role DESC, username")
-      .all()
-      .map(toUser);
+  async function listStaff() {
+    const rows = await db.all("SELECT * FROM users WHERE active = 1 AND role IN ('agent', 'lead') ORDER BY role DESC, username");
+    return rows.map(toUser);
   }
 
   /** Returns the user and a new session token, or null if the details are wrong. */
   async function signIn(username, password) {
-    const row = db.prepare("SELECT * FROM users WHERE username = ? AND active = 1").get(username);
+    const row = await db.get("SELECT * FROM users WHERE lower(username) = lower(?) AND active = 1", [username]);
     const ok = await verifyPassword(password, row?.password_hash ?? (await decoyHash));
     if (!row || !ok) return null;
 
     const created = now();
     const expires = new Date(created.getTime() + sessionHours * 3600_000);
     const token = randomBytes(32).toString("base64url");
-    db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(created.toISOString());
-    db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
-      .run(hashToken(token), row.id, created.toISOString(), expires.toISOString());
+    await db.run("DELETE FROM sessions WHERE expires_at <= ?", [created.toISOString()]);
+    await db.run("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+      [hashToken(token), row.id, created.toISOString(), expires.toISOString()]);
     return { user: toUser(row), token, expiresAt: expires };
   }
 
   /** The signed-in user for a session token, or null if missing, expired or deactivated. */
-  function userForToken(token) {
+  async function userForToken(token) {
     if (!token) return null;
-    const row = db
-      .prepare(`SELECT u.*, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
-                WHERE s.token_hash = ? AND u.active = 1`)
-      .get(hashToken(token));
+    const row = await db.get(`
+      SELECT u.*, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.token_hash = ? AND u.active = 1`, [hashToken(token)]);
     if (!row) return null;
-    if (row.expires_at <= now().toISOString()) {
-      signOut(token);
+    // Compared as instants, so it doesn't matter how the database stores time.
+    if (Date.parse(row.expires_at) <= now().getTime()) {
+      await signOut(token);
       return null;
     }
     return toUser(row);
   }
 
-  function signOut(token) {
-    if (token) db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(hashToken(token));
+  async function signOut(token) {
+    if (token) await db.run("DELETE FROM sessions WHERE token_hash = ?", [hashToken(token)]);
   }
 
   return { createUser, getUser, findActiveStaff, listStaff, signIn, userForToken, signOut };

@@ -7,7 +7,7 @@
 
 An IT service desk backend modelled on how internal support teams handle incidents: tickets get a priority from **impact × urgency**, carry **SLA deadlines**, move through a controlled **status workflow**, and keep a full **audit trail**. A reporting endpoint gives the numbers a support lead reviews each week.
 
-> Status: **v0.4 in progress** — v0.3 done (SLA pause on hold, sign-in and roles, business-hours SLA clock); CSV export for Power BI / Excel ✅, internal notes vs public replies ✅, knowledge base ✅; PostgreSQL option next. REST API, React dashboard, demo data, 218 automated tests + 15 browser tests, Docker. Portfolio project with fictional data.
+> Status: **v0.4** — v0.3 done (SLA pause on hold, sign-in and roles, business-hours SLA clock); v0.4: CSV export for Power BI / Excel ✅, internal notes vs public replies ✅, knowledge base ✅, PostgreSQL option ✅. REST API, React dashboard, demo data, 234 automated tests + 15 browser tests (server and browser tests also run on PostgreSQL in CI), Docker. Portfolio project with fictional data.
 
 ![Ticket queue](docs/screenshots/queue.png)
 
@@ -79,6 +79,7 @@ It demonstrates the day-to-day logic of IT support and application support work 
 - **Audit trail** — every creation, assignment, status change and comment is recorded with actor and time
 - **Reporting** — totals, open and on-hold tickets, SLA breaches (on-hold tickets judged at the moment the hold started), total time on hold, SLA compliance %, average resolution time, and counts by status, priority and category, all in SQL
 - **CSV export for Power BI / Excel** — two files that join on `ticket_id`: one row per ticket with every SLA result already worked out (response Met/Missed/Pending, resolution Met/Breached/On track/Paused, resolution hours, hours on hold, reopen count), and one row per audit event. Optional date range by the desk's local date. The SLA columns use the same functions as the API, so the export reconciles with the Reports page (checked by tests). No email addresses, descriptions or comment text are exported, requesters aren't named, and cells that look like spreadsheet formulas are neutralised. [docs/POWER_BI.md](docs/POWER_BI.md) has the column guide, data model and DAX measures
+- **SQLite or PostgreSQL** — SQLite by default (one file, nothing to install); set `DATABASE_URL` and the same code runs on PostgreSQL, with `timestamptz` columns, `CHECK` constraints on every allowed value and an append-only audit table enforced by a trigger. Every change runs in a transaction that locks the ticket row (`SELECT … FOR UPDATE`), so two agents acting on the same ticket at the same moment can't both move it or lose each other's update. CI runs all server and browser tests on both databases. See [Two databases](docs/ARCHITECTURE.md#two-databases-sqlite-or-postgresql)
 - **Input validation** with Zod; parameterised SQL queries only
 - **Dashboard (React)** — sign-in page, queue sorted by priority with a live SLA countdown (on track / at risk / breached / paused), ticket detail with audit trail and only the allowed actions, create form with a live priority preview, a reports page, and an "Assigned to me" filter. Works at phone width (390 px) with no sideways page scroll
 
@@ -121,7 +122,7 @@ The calendar is defined in [`shared/slaCalendar.js`](shared/slaCalendar.js) (`SE
 
 ## Tech stack
 
-Node.js 22 · Express 5 · SQLite (`node:sqlite`) · Zod · `node:crypto` (scrypt, sessions) · React 19 · Vite · Vitest · React Testing Library · Supertest · Playwright · ESLint · Docker · GitHub Actions
+Node.js 22 · Express 5 · SQLite (`node:sqlite`) or PostgreSQL 16 (`pg`) · Zod · `node:crypto` (scrypt, sessions) · React 19 · Vite · Vitest · React Testing Library · Supertest · Playwright · ESLint · Docker · GitHub Actions
 
 ## Run it
 
@@ -132,13 +133,28 @@ docker compose up --build
 # open http://localhost:4000 — demo tickets and demo accounts are loaded on first start
 ```
 
+**On PostgreSQL instead of SQLite** (starts a PostgreSQL 16 container too):
+
+```bash
+docker compose -f docker-compose.postgres.yml up --build
+```
+
+Without Docker, point the app at a PostgreSQL database (tested with PostgreSQL 16); the tables are created on first start:
+
+```bash
+export DATABASE_URL=postgres://user:password@localhost:5432/servicedesk
+npm run seed && npm start      # seed and create-user use DATABASE_URL too
+```
+
 **Local development** (Node.js 22.5+):
 
 ```bash
 npm install
 npm run seed       # optional: load demo tickets and demo accounts (password demo1234)
 npm run dev        # API on :4000, dashboard on http://localhost:5173
-npm test           # 218 tests (server + client)
+npm test           # 234 tests (server + client) on SQLite; 5 PostgreSQL-only tests are skipped
+TEST_DATABASE_URL=postgres://user:password@localhost:5432/servicedesk_test npm run test:server
+                   # all 182 server tests on PostgreSQL, each in its own schema (dropped afterwards)
 npm run test:e2e   # 15 browser tests (Playwright, Chromium); see e2e/README.md
 npm run lint
 ```
@@ -153,7 +169,7 @@ npm run create-user -- --username sam.o --name "Sam Okafor" --email sam@example.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/health` | Health check (public) |
+| GET | `/api/health` | Health check: runs a query; `{ status, database: "sqlite" \| "postgres" }` (public) |
 | GET | `/api/meta` | Allowed categories, impacts, urgencies, statuses, priorities, and the SLA policy (targets, calendars, which priority uses which) (public) |
 | POST | `/api/auth/login` | Sign in `{ username, password }` → session cookie (401 wrong details, 429 after 5 failures) |
 | POST | `/api/auth/logout` | Sign out (204) |
@@ -215,7 +231,8 @@ server/
 │   ├── domain/              # sla.js, workflow.js, permissions.js, knowledge.js (pure business rules)
 │   ├── auth.js              # Passwords, sessions, sign-in throttle
 │   ├── createUser.js        # `npm run create-user`
-│   ├── db.js                # Schema + upgrade of older databases
+│   ├── db.js                # Picks SQLite or PostgreSQL; the shared storage interface
+│   ├── database/            # sqlite.js (schema, upgrades, queue) · postgres.js (schema, pool, types)
 │   ├── ticketRepository.js  # Ticket queries + rules + audit events
 │   ├── knowledgeRepository.js # Articles and ticket links
 │   ├── reports.js           # Reporting SQL
@@ -234,7 +251,8 @@ e2e/                         # Playwright browser tests (see e2e/README.md)
 - [x] v0.1 — API, SLA rules, workflow, audit trail, reporting
 - [x] v0.2 — React agent dashboard, demo data, Docker, architecture docs
 - [x] v0.3 — SLA clock pauses while On Hold · sign-in and roles (requester / agent / lead) · business-hours SLA clock
-- [ ] v0.4 — CSV export + documented Power BI model ✅ · internal notes vs public replies ✅ · knowledge-base articles linked to resolutions ✅ · PostgreSQL option
+- [x] v0.4 — CSV export + documented Power BI model · internal notes vs public replies · knowledge-base articles linked to resolutions · PostgreSQL option
+- [ ] Next ideas — numbered migrations for both databases; article links and note visibility in the CSV export; scheduled Power BI refresh from PostgreSQL
 
 ## Development log
 

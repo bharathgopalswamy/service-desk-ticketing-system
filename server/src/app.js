@@ -135,9 +135,9 @@ export function createApp({
   app.use(express.json({ limit: "20kb" }));
 
   // Who is signed in: the session cookie is looked up on every API request.
-  app.use("/api", (req, res, next) => {
+  app.use("/api", async (req, res, next) => {
     req.sessionToken = readCookie(req.get("Cookie"), SESSION_COOKIE);
-    req.user = auth.userForToken(req.sessionToken);
+    req.user = await auth.userForToken(req.sessionToken);
     next();
   });
 
@@ -157,7 +157,12 @@ export function createApp({
   const requireStaff = (req, res, next) =>
     next(isStaff(req.user) ? undefined : new AuthError("Only service desk staff can do that.", 403));
 
-  app.get("/api/health", (req, res) => res.json({ status: "ok" }));
+  // Also says which database is in use (sqlite or postgres), which the
+  // Docker smoke tests check. A failing database query makes this a 500.
+  app.get("/api/health", async (req, res) => {
+    await db.get("SELECT 1 AS ok");
+    res.json({ status: "ok", database: db.dialect });
+  });
 
   app.get("/api/meta", (req, res) =>
     res.json({
@@ -183,8 +188,8 @@ export function createApp({
     res.json({ user: session.user, expiresAt: session.expiresAt.toISOString() });
   });
 
-  app.post("/api/auth/logout", (req, res) => {
-    auth.signOut(req.sessionToken);
+  app.post("/api/auth/logout", async (req, res) => {
+    await auth.signOut(req.sessionToken);
     res.set("Set-Cookie", sessionCookie(req, "", 0));
     res.status(204).end();
   });
@@ -193,17 +198,21 @@ export function createApp({
   // isn't reported as a failed request.
   app.get("/api/auth/me", (req, res) => res.json({ user: req.user }));
 
-  app.get("/api/auth/demo", (req, res) => {
+  app.get("/api/auth/demo", async (req, res) => {
     if (!demoAccounts) return res.json({ accounts: [], password: null });
-    const accounts = demoAccounts.usernames
-      .map((username) => db.prepare("SELECT username, display_name AS displayName, role FROM users WHERE username = ? AND active = 1").get(username))
-      .filter(Boolean)
-      .map((row) => ({ ...row }));
+    const accounts = [];
+    for (const username of demoAccounts.usernames) {
+      const row = await db.get(
+        `SELECT username, display_name AS "displayName", role FROM users WHERE lower(username) = lower(?) AND active = 1`,
+        [username]
+      );
+      if (row) accounts.push(row);
+    }
     res.json({ accounts, password: demoAccounts.password });
   });
 
-  app.get("/api/agents", requireUser, requireStaff, (req, res) => {
-    res.json(auth.listStaff().map(({ username, displayName, role }) => ({ username, displayName, role })));
+  app.get("/api/agents", requireUser, requireStaff, async (req, res) => {
+    res.json((await auth.listStaff()).map(({ username, displayName, role }) => ({ username, displayName, role })));
   });
 
   // ---- Tickets ----------------------------------------------------------------
@@ -213,88 +222,88 @@ export function createApp({
   const withPermissions = (user, ticket) => ({ ...ticket, permissions: ticketPermissions(user, ticket) });
 
   /** The ticket if this user may see it. Someone else's ticket is a 404, not a 403, so ids can't be probed. */
-  function visibleTicket(req) {
-    const ticket = tickets.getById(parseId(req.params.id));
+  async function visibleTicket(req) {
+    const ticket = await tickets.getById(parseId(req.params.id));
     if (!canViewTicket(req.user, ticket)) throw new TicketError("Ticket not found.", 404);
     return ticket;
   }
 
-  app.post("/api/tickets", (req, res) => {
+  app.post("/api/tickets", async (req, res) => {
     const input = parse(createTicketSchema, req.body);
     if (!isStaff(req.user)) input.requesterEmail = req.user.email;
     if (!input.requesterEmail) throw new TicketError("Invalid request. requesterEmail: Required when staff raise a ticket for someone.", 400);
-    res.status(201).json(withPermissions(req.user, tickets.create(input, req.user.username)));
+    res.status(201).json(withPermissions(req.user, await tickets.create(input, req.user.username)));
   });
 
-  app.get("/api/tickets", (req, res) => {
+  app.get("/api/tickets", async (req, res) => {
     const filters = parse(listQuerySchema, req.query);
     if (!isStaff(req.user)) filters.requesterEmail = req.user.email;
-    res.json(tickets.list(filters).map((t) => withPermissions(req.user, t)));
+    res.json((await tickets.list(filters)).map((t) => withPermissions(req.user, t)));
   });
 
-  app.get("/api/tickets/:id", (req, res) => {
-    res.json(withPermissions(req.user, visibleTicket(req)));
+  app.get("/api/tickets/:id", async (req, res) => {
+    res.json(withPermissions(req.user, await visibleTicket(req)));
   });
 
-  app.get("/api/tickets/:id/history", (req, res) => {
+  app.get("/api/tickets/:id/history", async (req, res) => {
     // Requesters get their ticket's timeline without staff-only work notes.
-    res.json(tickets.history(visibleTicket(req).id, { includeInternal: isStaff(req.user) }));
+    res.json(await tickets.history((await visibleTicket(req)).id, { includeInternal: isStaff(req.user) }));
   });
 
-  app.patch("/api/tickets/:id/assignee", (req, res) => {
-    const ticket = visibleTicket(req);
+  app.patch("/api/tickets/:id/assignee", async (req, res) => {
+    const ticket = await visibleTicket(req);
     const { assignee } = parse(assignSchema, req.body);
     if (ticket.status === "Closed") throw new TicketError("Closed tickets cannot be reassigned.", 409);
     const denied = assignDenied(req.user, ticket, assignee);
     if (denied) throw new AuthError(denied, 403);
     // Tickets can only go to real, active staff accounts (no typos in the queue).
-    const staff = auth.findActiveStaff(assignee);
+    const staff = await auth.findActiveStaff(assignee);
     if (!staff) throw new TicketError(`"${assignee}" is not an active agent or team lead.`, 400);
-    res.json(withPermissions(req.user, tickets.assign(ticket.id, staff.username, req.user.username)));
+    res.json(withPermissions(req.user, await tickets.assign(ticket.id, staff.username, req.user.username)));
   });
 
-  app.patch("/api/tickets/:id/status", (req, res) => {
-    const ticket = visibleTicket(req);
+  app.patch("/api/tickets/:id/status", async (req, res) => {
+    const ticket = await visibleTicket(req);
     const { status, note } = parse(statusSchema, req.body);
     const denied = statusDenied(req.user, ticket);
     if (denied) throw new AuthError(denied, 403);
-    res.json(withPermissions(req.user, tickets.changeStatus(ticket.id, status, req.user.username, note)));
+    res.json(withPermissions(req.user, await tickets.changeStatus(ticket.id, status, req.user.username, note)));
   });
 
-  app.post("/api/tickets/:id/comments", (req, res) => {
-    const ticket = visibleTicket(req);
+  app.post("/api/tickets/:id/comments", async (req, res) => {
+    const ticket = await visibleTicket(req);
     const { note, visibility = noteVisibilities(req.user, ticket)[0] } = parse(commentSchema, req.body);
     const denied = noteDenied(req.user, ticket, visibility);
     if (denied) throw new AuthError(denied, 403);
-    res.status(201).json(tickets.addComment(ticket.id, note, req.user.username, visibility));
+    res.status(201).json(await tickets.addComment(ticket.id, note, req.user.username, visibility));
   });
 
   // ---- Knowledge base: linking articles to tickets ---------------------------------
 
   // Articles used on this ticket. Requesters only get the public ones (filtered in SQL).
-  app.get("/api/tickets/:id/articles", (req, res) => {
-    const ticket = visibleTicket(req);
+  app.get("/api/tickets/:id/articles", async (req, res) => {
+    const ticket = await visibleTicket(req);
     const audience = isStaff(req.user) ? undefined : "public";
-    res.json(knowledge.forTicket(ticket.id, { audience }));
+    res.json(await knowledge.forTicket(ticket.id, { audience }));
   });
 
   // Up to three articles that match the ticket's words (staff only: it's a work aid).
-  app.get("/api/tickets/:id/suggested-articles", requireStaff, (req, res) => {
-    const ticket = visibleTicket(req);
-    const linked = knowledge.forTicket(ticket.id).map((a) => a.id);
-    const suggestions = suggestArticles(ticket, knowledge.list({ includeArchived: false }), { exclude: linked });
+  app.get("/api/tickets/:id/suggested-articles", requireStaff, async (req, res) => {
+    const ticket = await visibleTicket(req);
+    const linked = (await knowledge.forTicket(ticket.id)).map((a) => a.id);
+    const suggestions = suggestArticles(ticket, await knowledge.list({ includeArchived: false }), { exclude: linked });
     res.json(suggestions.map(({ article, score, matched }) => ({ ...article, score, matched })));
   });
 
-  app.post("/api/tickets/:id/articles", requireStaff, (req, res) => {
-    const ticket = visibleTicket(req);
+  app.post("/api/tickets/:id/articles", requireStaff, async (req, res) => {
+    const ticket = await visibleTicket(req);
     const { articleId } = parse(linkArticleSchema, req.body);
-    res.status(201).json(knowledge.link(ticket.id, articleId, req.user.username));
+    res.status(201).json(await knowledge.link(ticket.id, articleId, req.user.username));
   });
 
-  app.delete("/api/tickets/:id/articles/:articleId", requireStaff, (req, res) => {
-    const ticket = visibleTicket(req);
-    knowledge.unlink(ticket.id, parseId(req.params.articleId, "Article"), req.user.username);
+  app.delete("/api/tickets/:id/articles/:articleId", requireStaff, async (req, res) => {
+    const ticket = await visibleTicket(req);
+    await knowledge.unlink(ticket.id, parseId(req.params.articleId, "Article"), req.user.username);
     res.status(204).end();
   });
 
@@ -305,17 +314,17 @@ export function createApp({
   const withArticlePermissions = (user, article) => ({ ...article, permissions: articlePermissions(user) });
 
   /** The article if this user may read it; otherwise 404, so staff-only titles can't be probed. */
-  function visibleArticle(req) {
-    const article = knowledge.getById(parseId(req.params.id, "Article"));
+  async function visibleArticle(req) {
+    const article = await knowledge.getById(parseId(req.params.id, "Article"));
     if (!canViewArticle(req.user, article)) throw new TicketError("Article not found.", 404);
     return article;
   }
 
   // Search (or list, with no q). Requesters search public, published articles only.
-  app.get("/api/kb/articles", (req, res) => {
+  app.get("/api/kb/articles", async (req, res) => {
     const { q = "", category, limit } = parse(articleSearchSchema, req.query);
     const staff = isStaff(req.user);
-    const articles = knowledge.list(staff ? {} : { audience: "public", includeArchived: false });
+    const articles = await knowledge.list(staff ? {} : { audience: "public", includeArchived: false });
     // Staff also see archived articles, after the current ones (they're never suggested).
     const results = searchArticles(q, articles, { category, limit, includeArchived: staff });
     res.json(results.map(({ article, matched }) => ({ ...withArticlePermissions(req.user, article), matched })));
@@ -323,42 +332,42 @@ export function createApp({
 
   // Suggestions for a ticket that hasn't been raised yet (the New ticket form),
   // by the same rule agents get on a ticket. Requesters: public articles only.
-  app.get("/api/kb/suggestions", (req, res) => {
+  app.get("/api/kb/suggestions", async (req, res) => {
     const draft = parse(suggestQuerySchema, req.query);
-    const articles = knowledge.list(isStaff(req.user) ? { includeArchived: false } : { audience: "public", includeArchived: false });
+    const articles = await knowledge.list(isStaff(req.user) ? { includeArchived: false } : { audience: "public", includeArchived: false });
     res.json(suggestArticles(draft, articles).map(({ article, matched }) => ({ ...article, matched })));
   });
 
-  app.get("/api/kb/articles/:id", (req, res) => {
-    res.json(withArticlePermissions(req.user, visibleArticle(req)));
+  app.get("/api/kb/articles/:id", async (req, res) => {
+    res.json(withArticlePermissions(req.user, await visibleArticle(req)));
   });
 
-  app.post("/api/kb/articles", (req, res) => {
+  app.post("/api/kb/articles", async (req, res) => {
     if (!canEditArticle(req.user)) throw new AuthError("Only service desk staff can write knowledge articles.", 403);
     const input = parse(createArticleSchema, req.body);
-    if (input.sourceTicketId != null && !tickets.getById(input.sourceTicketId)) {
+    if (input.sourceTicketId != null && !(await tickets.getById(input.sourceTicketId))) {
       throw new TicketError("Invalid request. sourceTicketId: no ticket with that id.", 400);
     }
-    res.status(201).json(withArticlePermissions(req.user, knowledge.create(input, req.user.username)));
+    res.status(201).json(withArticlePermissions(req.user, await knowledge.create(input, req.user.username)));
   });
 
-  app.patch("/api/kb/articles/:id", (req, res) => {
+  app.patch("/api/kb/articles/:id", async (req, res) => {
     if (!canEditArticle(req.user)) throw new AuthError("Only service desk staff can edit knowledge articles.", 403);
-    const article = visibleArticle(req);
+    const article = await visibleArticle(req);
     const changes = parse(updateArticleSchema, req.body);
-    res.json(withArticlePermissions(req.user, knowledge.update(article.id, changes, req.user.username)));
+    res.json(withArticlePermissions(req.user, await knowledge.update(article.id, changes, req.user.username)));
   });
 
-  app.patch("/api/kb/articles/:id/status", (req, res) => {
-    const article = visibleArticle(req);
+  app.patch("/api/kb/articles/:id/status", async (req, res) => {
+    const article = await visibleArticle(req);
     if (!canArchiveArticle(req.user)) throw new AuthError("Only a team lead can archive or restore articles.", 403);
     const { status } = parse(articleStatusSchema, req.body);
-    res.json(withArticlePermissions(req.user, knowledge.setStatus(article.id, status, req.user.username)));
+    res.json(withArticlePermissions(req.user, await knowledge.setStatus(article.id, status, req.user.username)));
   });
 
-  app.get("/api/reports/summary", requireUser, (req, res) => {
+  app.get("/api/reports/summary", requireUser, async (req, res) => {
     if (!canViewReports(req.user)) throw new AuthError("Only service desk staff can see reports.", 403);
-    res.json(reports.summary());
+    res.json(await reports.summary());
   });
 
   // ---- CSV exports for Power BI / Excel (staff only, like reports) ------------
@@ -383,11 +392,11 @@ export function createApp({
     next();
   });
 
-  app.get("/api/exports/tickets.csv", (req, res) =>
-    sendCsv(req, res, "tickets", TICKET_COLUMNS, exports.tickets(req.exportRange)));
+  app.get("/api/exports/tickets.csv", async (req, res) =>
+    sendCsv(req, res, "tickets", TICKET_COLUMNS, await exports.tickets(req.exportRange)));
 
-  app.get("/api/exports/ticket-events.csv", (req, res) =>
-    sendCsv(req, res, "ticket-events", EVENT_COLUMNS, exports.events(req.exportRange)));
+  app.get("/api/exports/ticket-events.csv", async (req, res) =>
+    sendCsv(req, res, "ticket-events", EVENT_COLUMNS, await exports.events(req.exportRange)));
 
   app.use("/api", (req, res) => res.status(404).json({ message: "Not found." }));
 

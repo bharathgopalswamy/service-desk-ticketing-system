@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
-import { openDatabase } from "./db.js";
+import { databaseTarget, openDatabase } from "./db.js";
 import { createAuth } from "./auth.js";
 
 /**
@@ -32,7 +32,8 @@ async function readPassword() {
   return password.trim();
 }
 
-const db = openDatabase(process.env.DATABASE_FILE || "service-desk.db");
+// The same database the server uses: DATABASE_URL (PostgreSQL) or DATABASE_FILE (SQLite).
+const db = await openDatabase(databaseTarget());
 try {
   const user = await createAuth(db).createUser({
     username: values.username,
@@ -45,4 +46,6 @@ try {
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
+} finally {
+  await db.close();
 }

@@ -1,4 +1,4 @@
-import { openDatabase } from "./db.js";
+import { databaseTarget, openDatabase } from "./db.js";
 import { createTicketRepository } from "./ticketRepository.js";
 import { createAuth } from "./auth.js";
 import { createKnowledgeRepository } from "./knowledgeRepository.js";
@@ -151,28 +151,28 @@ export const DEMO_ARTICLES = [
  * by title). Separate from seed(), so a demo database created before the
  * knowledge base existed gets articles too. Returns how many were created.
  */
-export function seedKnowledge(db, { now = new Date() } = {}) {
+export async function seedKnowledge(db, { now = new Date() } = {}) {
   let clock = now;
   const kb = createKnowledgeRepository(db, { now: () => clock });
   const ticketFor = (title) =>
-    db.prepare("SELECT id, status, assignee, updated_at AS updatedAt FROM tickets WHERE title = ? ORDER BY id LIMIT 1").get(title);
+    db.get(`SELECT id, status, assignee, updated_at AS "updatedAt" FROM tickets WHERE title = ? ORDER BY id LIMIT 1`, [title]);
 
   for (const a of DEMO_ARTICLES) {
     const writtenAt = new Date(now.getTime() - a.daysAgo * 24 * 3600_000);
     clock = writtenAt;
-    const source = a.source ? ticketFor(a.source) : null;
-    const article = kb.create({ ...a, sourceTicketId: source?.id }, a.author);
+    const source = a.source ? await ticketFor(a.source) : null;
+    const article = await kb.create({ ...a, sourceTicketId: source?.id }, a.author);
     for (const title of a.linkedTo ?? []) {
-      const ticket = ticketFor(title);
+      const ticket = await ticketFor(title);
       if (!ticket || ticket.id === source?.id || ticket.status === "Closed") continue;
       // Linked by the ticket's agent, shortly after its last change (never in the future).
       const linkAt = Math.max(writtenAt.getTime(), Date.parse(ticket.updatedAt) + 10 * 60_000);
       clock = new Date(Math.min(now.getTime(), linkAt));
-      kb.link(ticket.id, article.id, ticket.assignee ?? a.author);
+      await kb.link(ticket.id, article.id, ticket.assignee ?? a.author);
     }
     if (a.archived) {
       clock = new Date(now.getTime() - 30 * 24 * 3600_000);
-      kb.setStatus(article.id, "archived", "team.lead");
+      await kb.setStatus(article.id, "archived", "team.lead");
     }
   }
   return DEMO_ARTICLES.length;
@@ -185,7 +185,7 @@ export async function seedUsers(db, { cost } = {}) {
   return DEMO_USERS.length;
 }
 
-export function seed(db, { now = new Date() } = {}) {
+export async function seed(db, { now = new Date() } = {}) {
   let clock = now;
   const repo = createTicketRepository(db, { now: () => clock });
 
@@ -194,7 +194,7 @@ export function seed(db, { now = new Date() } = {}) {
     clock = createdAt;
     // The requester raised it (Taylor has a demo account; the others are shared mailboxes).
     const requester = DEMO_USERS.find((u) => u.email === t.requesterEmail);
-    const ticket = repo.create(t, requester?.username ?? t.requesterEmail);
+    const ticket = await repo.create(t, requester?.username ?? t.requesterEmail);
 
     let assignee = null;
     for (const [kind, value, afterHours, note] of t.steps) {
@@ -202,23 +202,27 @@ export function seed(db, { now = new Date() } = {}) {
       // The lead assigns; after that the assigned agent does the work.
       const actor = assignee ?? "team.lead";
       if (kind === "assign") {
-        repo.assign(ticket.id, value, "team.lead");
+        await repo.assign(ticket.id, value, "team.lead");
         assignee = value;
       }
-      if (kind === "status") repo.changeStatus(ticket.id, value, actor, note);
+      if (kind === "status") await repo.changeStatus(ticket.id, value, actor, note);
       // Notes: staff work notes (internal), staff replies the requester sees,
       // and replies from the requester.
-      if (kind === "internal") repo.addComment(ticket.id, value, actor, "internal");
-      if (kind === "reply") repo.addComment(ticket.id, value, actor, "public");
-      if (kind === "requester-reply") repo.addComment(ticket.id, value, requester?.username ?? t.requesterEmail, "public");
+      if (kind === "internal") await repo.addComment(ticket.id, value, actor, "internal");
+      if (kind === "reply") await repo.addComment(ticket.id, value, actor, "public");
+      if (kind === "requester-reply") await repo.addComment(ticket.id, value, requester?.username ?? t.requesterEmail, "public");
     }
   }
   return DEMO_TICKETS.length;
 }
 
-// Run directly: `npm run seed`
+// Run directly: `npm run seed` (SQLite file, or PostgreSQL when DATABASE_URL is set).
+// Replaces everything in the database with the demo data.
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const db = openDatabase(process.env.DATABASE_FILE || "service-desk.db");
-  db.exec("DELETE FROM ticket_articles; DELETE FROM kb_articles; DELETE FROM ticket_events; DELETE FROM tickets; DELETE FROM sessions; DELETE FROM users;");
-  console.log(`Seeded ${seed(db)} demo tickets, ${seedKnowledge(db)} knowledge articles and ${await seedUsers(db)} demo accounts (password ${DEMO_PASSWORD}).`);
+  const db = await openDatabase(databaseTarget());
+  await db.exec("DELETE FROM ticket_articles; DELETE FROM kb_articles; DELETE FROM ticket_events; DELETE FROM tickets; DELETE FROM sessions; DELETE FROM users;");
+  const tickets = await seed(db);
+  const articles = await seedKnowledge(db);
+  console.log(`Seeded ${tickets} demo tickets, ${articles} knowledge articles and ${await seedUsers(db)} demo accounts (password ${DEMO_PASSWORD}).`);
+  await db.close();
 }

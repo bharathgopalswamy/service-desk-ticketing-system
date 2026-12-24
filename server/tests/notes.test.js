@@ -3,9 +3,9 @@ import { DatabaseSync } from "node:sqlite";
 import request from "supertest";
 import { canViewEvent, noteDenied, noteVisibilities } from "../src/domain/permissions.js";
 import { createApp } from "../src/app.js";
-import { migrate, openDatabase } from "../src/db.js";
+import { migrate } from "../src/db.js";
 import { DEMO_PASSWORD, seed, seedUsers } from "../src/seed.js";
-import { setup } from "./helpers.js";
+import { openTestDatabase, setup } from "./helpers.js";
 
 const lead = { username: "team.lead", email: "lead@example.com", role: "lead" };
 const priya = { username: "priya.n", email: "priya@example.com", role: "agent" };
@@ -109,19 +109,23 @@ describe("internal notes and public replies through the API", () => {
     expect((await as.jane.get(`/api/tickets/${id}`)).body.permissions.noteVisibilities).toEqual(["public"]);
   });
 
-  it("the database itself refuses any other visibility value", () => {
-    const db = openDatabase(":memory:");
-    db.exec("INSERT INTO tickets (title, description, category, requester_email, impact, urgency, priority, created_at, updated_at, response_due_at, resolve_due_at) VALUES ('t','d','Other','a@b.c','Low','Low','P4','x','x','x','x')");
-    expect(() => db.exec("INSERT INTO ticket_events (ticket_id, type, actor, created_at, visibility) VALUES (1, 'comment', 'a', 'x', 'secret')"))
-      .toThrow(/CHECK constraint failed/);
+  it("the database itself refuses any other visibility value", async () => {
+    const db = await openTestDatabase();
+    const t = "2026-12-01T09:00:00.000Z";
+    const { id: ticketId } = await db.get(`
+      INSERT INTO tickets (title, description, category, requester_email, impact, urgency, priority,
+        created_at, updated_at, response_due_at, resolve_due_at)
+      VALUES ('t', 'd', 'Other', 'a@b.c', 'Low', 'Low', 'P4', ?, ?, ?, ?) RETURNING id`, [t, t, t, t]);
+    await expect(db.run("INSERT INTO ticket_events (ticket_id, type, actor, created_at, visibility) VALUES (?, 'comment', 'a', ?, 'secret')", [ticketId, t]))
+      .rejects.toThrow(/CHECK constraint failed|violates check constraint/);
   });
 });
 
 describe("demo data", () => {
   it("Taylor (requester) sees the agent's question and her answer, not the agents' internal notes", async () => {
-    const db = openDatabase(":memory:");
+    const db = await openTestDatabase();
     const now = new Date("2026-11-26T12:00:00Z");
-    seed(db, { now });
+    await seed(db, { now });
     await seedUsers(db, { cost: 1024 });
     const app = createApp({ db, now: () => now, sessionHours: 24 * 30 });
     const signIn = async (username) => {

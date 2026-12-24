@@ -1,7 +1,40 @@
+import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { createApp } from "../src/app.js";
 import { openDatabase } from "../src/db.js";
 import { createAuth } from "../src/auth.js";
+
+/**
+ * The server tests run against SQLite by default. With TEST_DATABASE_URL set
+ * (postgres://…), every test gets a fresh database on that PostgreSQL server
+ * instead: its own schema, dropped again after the test (see setup.js).
+ * CI runs the suite both ways.
+ */
+export const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
+export const usingPostgres = Boolean(TEST_DATABASE_URL);
+
+const opened = [];
+
+/** A new, empty database for one test (in-memory SQLite, or a PostgreSQL schema). */
+export async function openTestDatabase() {
+  if (!usingPostgres) {
+    const db = await openDatabase(":memory:");
+    opened.push({ db });
+    return db;
+  }
+  const schema = `test_${randomUUID().replaceAll("-", "")}`;
+  const db = await openDatabase(TEST_DATABASE_URL, { schema, max: 4 });
+  opened.push({ db, schema });
+  return db;
+}
+
+/** Called after each test: closes every database the test opened. */
+export async function closeTestDatabases() {
+  for (const { db, schema } of opened.splice(0)) {
+    if (schema) await db.exec(`DROP SCHEMA ${schema} CASCADE`);
+    await db.close();
+  }
+}
 
 export const PASSWORD = "correct-horse-1";
 
@@ -15,7 +48,7 @@ export const USERS = {
 };
 
 /**
- * A fresh app on an in-memory database with the test users, and a signed-in
+ * A fresh app on a fresh test database with the test users, and a signed-in
  * Supertest agent (keeps the session cookie) for each of them.
  * Low scrypt cost keeps the tests fast; production uses the default.
  * Sessions last 30 days here because SLA tests move the clock forward by
@@ -23,7 +56,7 @@ export const USERS = {
  * slaPolicy defaults to the app's (P1 24×7, P2–P4 business hours).
  */
 export async function setup({ now, sessionHours = 24 * 30, slaPolicy } = {}) {
-  const db = openDatabase(":memory:");
+  const db = await openTestDatabase();
   const auth = createAuth(db, { now });
   for (const user of Object.values(USERS)) await auth.createUser({ ...user, password: PASSWORD }, { cost: 1024 });
   const app = createApp({ db, now, sessionHours, slaPolicy });

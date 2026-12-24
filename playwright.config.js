@@ -24,7 +24,12 @@ export default defineConfig({
   webServer: {
     command: "npm run build && node --no-warnings server/src/index.js",
     url: `http://localhost:${PORT}/api/health`,
-    env: { PORT: String(PORT), SEED_DEMO: "true", DATABASE_FILE: ":memory:" },
+    // With DATABASE_URL set (an empty PostgreSQL database), the server uses it
+    // instead of the in-memory SQLite file; CI runs the suite both ways.
+    env: {
+      PORT: String(PORT), SEED_DEMO: "true", DATABASE_FILE: ":memory:",
+      ...(process.env.DATABASE_URL ? { DATABASE_URL: process.env.DATABASE_URL } : {}),
+    },
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
   },
